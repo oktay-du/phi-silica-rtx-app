@@ -1,5 +1,5 @@
 #Requires -Version 5.1
-# Phi Silica RTX App 1.2.1 | PolyForm Noncommercial 1.0.0
+# Phi Silica RTX App 1.2.2 | PolyForm Noncommercial 1.0.0
 [CmdletBinding()]
 param(
  [ValidateSet('Menu','Check','Setup','Full','Ask','Open','Media','Plan','Upgrade','Channels','OCR','Apps','Verify','Test','Settings','MachineRepair')][string]$Action='Menu',
@@ -137,7 +137,8 @@ function Start-PhiText([string]$Question) {
     Invoke-Text $Question
 }
 function Test-PhiMini([switch]$Setup) {
-    $query='What is 4 plus 3? Reply with the number only.'
+    $script:phiQuality=$null
+    $query='What is the capital of France? Reply with a single city name.'
     if ($Setup) {
         try { Install-PhiWinML } catch { $summary['Windows ML']='Failed: '+$_.Exception.Message;Write-Warning $_.Exception.Message }
     }
@@ -145,8 +146,9 @@ function Test-PhiMini([switch]$Setup) {
         $label=if ($device -eq 'dml'){'WinML DirectML'}else{'WinML CPU'}
         Invoke-JobStep $label {
             $answer=Invoke-PhiWinML $query $device
-            if ($answer -notmatch '\b7\b') {throw 'Phi-3 returned an unexpected answer.'}
-            Write-Host "Verified: $script:answerEngine" -ForegroundColor Green
+            if ([string]::IsNullOrWhiteSpace($answer)) { throw 'No generated tokens.' }
+            $script:phiQuality=if ($answer -match '\bParis\b') {'Correct (Paris)'}else{'Generated text but missed the reference answer (Paris).'}
+            Write-Host "Generated: $script:answerEngine / $script:phiQuality" -ForegroundColor Green
         }
         if ($summary[$label] -eq 'Passed') {return}
         if ($summary[$label] -like 'Failed: Windows ML client or Phi-3 weights missing*') {break}
@@ -155,7 +157,8 @@ function Test-PhiMini([switch]$Setup) {
         if ($Setup) {Enable-LocalText}
         if (!(Test-Ollama)){throw 'Ollama is offline.'}
         $answer=Invoke-Text $query
-        if ($answer -notmatch '\b7\b') {throw 'Phi-3 Mini did not pass the answer check.'}
+        if ([string]::IsNullOrWhiteSpace($answer)) { throw 'No generated tokens.' }
+        $script:phiQuality=if ($answer -match '\bParis\b') {'Correct (Paris)'}else{'Generated text but missed the reference answer (Paris).'}
     }
 }
 
@@ -218,7 +221,12 @@ function Setup-Native {
         Invoke-LocalProcess $dotnet @('publish',$project,'--configfile',"$workspace/src/NuGet.Config",'-c','Release','-r','win-x64','--nologo','-o',$out) -Timeout 900
         Copy-Item -LiteralPath "$workspace/src/AppxManifest.xml","$workspace/src/Silica.png" -Destination $out
         try { Add-AppxPackage -Register "$out/AppxManifest.xml" -ErrorAction Stop }
-        catch { throw "Windows could not register the test bridge. Check Developer Mode or device policy. $($_.Exception.Message)" }
+        catch {
+            if ($_.Exception.Message -match '0x80073CFF') {
+                throw '0x80073CFF: Windows blocked test package registration. Review Developer Mode under Settings > System > For developers, restart if pending and retry Phi Silica setup. Managed devices may require IT approval.'
+            }
+            throw "Windows could not register the test bridge. Check Developer Mode or device policy. $($_.Exception.Message)"
+        }
     }
     if (!(Test-Registered)) { throw 'Registration was not verified.' }
     $alias=Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\PhiSilicaRTXApp.exe'
@@ -1714,7 +1722,9 @@ function Save-WindowsAIState($Info) {
     [void][IO.Directory]::CreateDirectory($backupPath)
     $name='windows-ai-'+(Get-Date -Format yyyyMMdd-HHmmss)+'-'+[Guid]::NewGuid().ToString('N').Substring(0,6)+'.json'
     $path=Join-Path $backupPath $name
-    $Info | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $path -Encoding utf8NoBOM -NoClobber
+    $snapshot=[Text.UTF8Encoding]::new($false).GetBytes(($Info | ConvertTo-Json -Depth 6))
+    $stream=[IO.File]::Open($path,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+    try { $stream.Write($snapshot,0,$snapshot.Length) } finally { $stream.Dispose() }
     if (!(Get-Content -LiteralPath $path -Raw|ConvertFrom-Json).Services) { throw 'Could not verify the settings snapshot.' }
     Write-Host "Settings snapshot: $name" -ForegroundColor DarkCyan
 }
@@ -1899,7 +1909,7 @@ function Get-ActivationEvidence($Checks) {
 function Get-AvailabilityRows($State) {
     foreach ($row in @(
         @('Phi Silica','Windows AI','Native Windows AI responded.'),
-        @('Phi-3 Mini','Windows ML / Ollama','Phi-3 Mini returned a verified answer.'),
+        @('Phi-3 Mini','Windows ML / Ollama','Local generation succeeded.'),
         @('Aion','Microsoft preview / WebGPU','Aion returned a test response.')
     )) {
         $name,$engine,$reason=$row
@@ -1915,6 +1925,7 @@ function Get-AvailabilityRows($State) {
                 $engine=$working -join ' + '
                 if ($engine -eq 'Ollama' -or $engine -eq 'Aion WebGPU') { $engine+=' (fallback)' }
             }
+            if ($name -eq 'Phi-3 Mini' -and $script:phiQuality) { $reason+=' Answer check: '+$script:phiQuality }
             if ($details.Count) { $reason+=' '+($details -join ' / ') }
         } elseif ($failed.Count) {
             $ready='NO'
@@ -1966,6 +1977,7 @@ function Invoke-WindowsNativeProbe([switch]$Prepare) {
 }
 function Test-LocalAI {
     $summary=[ordered]@{}
+    $script:phiQuality=$null
     $script:apiState='No Windows API result'
     $script:windowsAfter=$null
     try { $script:windowsAfter=Get-AIInventory } catch { Write-Warning $_.Exception.Message }
@@ -2173,6 +2185,7 @@ function Start-Setup {
     Write-Host ("Local free space: {0:N1} GiB" -f ($free/1GB))
     if ($free -lt 1GB) { throw 'Less than 1 GiB available. Free some disk space before setup.' }
     $summary=[ordered]@{}
+    $script:phiQuality=$null
     if ([Environment]::OSVersion.Version.Build -lt 26100) {
         Write-Host 'Windows AI verification requires Windows 11 build 26100+. Recommended: stable Windows Update. Other models can still be attempted.'
     }
@@ -2347,7 +2360,8 @@ $script:aionRelease='https://github.com/microsoft/Aion-Instruct-Preview-Sample/r
 [void][IO.Directory]::CreateDirectory($cache)
 $previous=$env:PHI_SILICA_APP_CACHE
 $env:PHI_SILICA_APP_CACHE=$cache
-$lock=[IO.File]::Open((Join-Path $root 'in-use.lock'),'OpenOrCreate','ReadWrite','None')
+try { $lock=[IO.File]::Open((Join-Path $root 'in-use.lock'),'OpenOrCreate','ReadWrite','None') }
+catch [IO.IOException] { throw 'A setup or verification is already running. Wait for the final summary before retrying.' }
 try {
     Expand-Sources $workspace
     . "$workspace/tools/Install-Aion.ps1"

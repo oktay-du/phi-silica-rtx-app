@@ -13,12 +13,12 @@ Check Windows for missing AI components, restore what is available and test **Ph
 Open PowerShell on Windows x64, paste this line and press **Enter**. It downloads [Start.ps1](Start.ps1) to a temporary file, verifies its SHA-256 hash and launches the menu. Start as a regular user.
 
 ```powershell
-$app = Join-Path $env:TEMP "$([guid]::NewGuid()).ps1"; iwr -UseBasicParsing 'https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.1/Start.ps1' -OutFile $app -ErrorAction Stop; if ((Get-FileHash $app).Hash -eq '9A09D97119AB758AC35B54A61F26469E094DB38616EFECFD149A9BBAF6352E0A') { & $app } else { throw 'Download verification failed' }
+$app = Join-Path $env:TEMP "$([guid]::NewGuid()).ps1"; iwr -UseBasicParsing 'https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.2/Start.ps1' -OutFile $app -ErrorAction Stop; if ((Get-FileHash $app).Hash -eq 'EA2F19AB87CFB055BCE80CE0736FED9A2EFE60070412E628763389274A247ED9') { & $app } else { throw 'Download verification failed' }
 ```
 
 ### 2. Download Start.ps1
 
-[**Download Start.ps1**](https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.1/Start.ps1) · [Read the script](Start.ps1) · [License](LICENSE)
+[**Download Start.ps1**](https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.2/Start.ps1) · [Read the script](Start.ps1) · [License](LICENSE)
 
 To keep a local copy, download the file once. Open PowerShell in the download folder and run:
 
@@ -33,6 +33,10 @@ Start as the **Windows user who will use the models**. Press **Enter** for all t
 **Before confirming setup**, review the [Microsoft Aion preview license](https://github.com/microsoft/Aion-Instruct-Preview-Sample/blob/main/docs/Aion-Instruct-Preview-Pre-Release-EULA.docx). The preview is limited to Windows application development and testing. When Aion is selected, **Enter** or **Y** confirms setup **and accepts the preview terms**. **S** skips the preview and uses the WebGPU alternative. **N** cancels before model installation. With unattended setup, `-Yes` alone skips the preview. Add `-AcceptAionLicense` only after reviewing and accepting the terms.
 
 ## What Windows setup checks
+
+If Windows reports **0x80073CFF**, it refused registration of the native Phi Silica test package. Check [Developer Mode](https://learn.microsoft.com/en-us/windows/apps/get-started/enable-your-device-for-development), follow any restart prompt, and retry Phi Silica. The tool leaves Developer Mode, device discovery and remote debugging under the device owner's control.
+
+For unattended selection in a new PowerShell process use `pwsh -File .\Start.ps1 -Action Setup -Components PhiSilica,Phi3,Aion -Yes`. The preview still requires the separate license switch. In an existing PowerShell window you can use `.\Start.ps1 -Action Setup -Models PhiSilica,Phi3,Aion`.
 
 1. **Detect.** Read the Windows build, graphics drivers, AI component visibility rules, registration for this user, language workload, disabled services, update pauses and restart flags. A package can be present even if an app cannot open a model session. Use **S** to open the corresponding Windows pages and check the UI.
 2. **Restore.** After confirmation, setup records a local settings snapshot, attempts to register existing CoreAI files if needed, and checks for applicable Windows AI updates when components appear missing. It offers eligible updates for review. A debloat tool may also have disabled services or hidden the AI settings page.
@@ -50,7 +54,7 @@ Start as the **Windows user who will use the models**. Press **Enter** for all t
 
 **Three separate Microsoft paths.** Phi Silica uses the built-in Windows AI language model. Aion uses Microsoft's separately registered preview framework on compatible devices. Phi-3 Mini runs as an app-managed model through [Windows ML and ONNX Runtime GenAI](https://learn.microsoft.com/en-us/windows/ai/models/get-started-models-genai). A Windows ML deployment does not register Phi-3 as a replacement for Phi Silica in Windows Settings.
 
-The first Phi-3 setup downloads about 2.14 GB of [Microsoft Phi-3 Mini 4K ONNX weights](https://huggingface.co/microsoft/Phi-3-mini-4k-instruct-onnx) at a pinned revision and verifies every file. The script builds a local x64 test executable for Microsoft.ML.OnnxRuntimeGenAI.WinML 0.20.0. It tries DirectML, then CPU, and installs Ollama only if both fail. Run **4** to verify without new downloads. The runtime column identifies the working path. Failed attempts stay visible even when another route succeeds.
+The first Phi-3 setup downloads about 2.14 GB of [Microsoft Phi-3 Mini 4K ONNX weights](https://huggingface.co/microsoft/Phi-3-mini-4k-instruct-onnx) at a pinned revision and verifies every file. The script builds a local x64 test executable for Microsoft.ML.OnnxRuntimeGenAI.WinML 0.20.0. It tries DirectML, then CPU, and installs Ollama only if both fail. Run **4** to verify without new downloads. The Phi-3 result separates successful generation from the answer check. A wrong answer stays visible and does not trigger a new runtime download. The runtime column identifies the working path. Failed attempts stay visible even when another route succeeds.
 
 ## Windows Update and hardware
 
