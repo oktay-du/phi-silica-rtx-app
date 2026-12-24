@@ -34,7 +34,11 @@ Both options open the same menu. Press **Enter** for setup, **2** for the full s
 | Local media | Whisper, an image cutout model, 2× scaling and masked erasing | Setup verifies model files and runtime availability. Test each operation with your files. |
 | Windows OCR | Text extraction from a local image using an installed recognition language | A native client and a matching Windows language are required. |
 
-The default selection tries all three text families independently. Passing one test never skips another family. Aion preview uses separate [Microsoft preview terms](https://github.com/microsoft/Aion-Instruct-Preview-Sample/releases/tag/v1.1.0.2). Its [WebGPU variant](https://huggingface.co/microsoft/Aion-1.0-Instruct-2.3B-ONNX-WebGPU) uses a separate runtime and model. The setup summary distinguishes passed, skipped and failed components.
+**Aion is included in the default setup.** Press **Enter** at the main menu to try Phi Silica, Phi‑3 and Aion independently. To select Aion alone, choose **3** in the main menu, then **3** in the component list.
+
+At the Aion prompt, review the [Microsoft preview terms](https://github.com/microsoft/Aion-Instruct-Preview-Sample/releases/tag/v1.1.0.2). Type **`ACCEPT`** in uppercase to try the preview, or press **Enter** to skip it. If the preview is skipped or fails, setup tries the [WebGPU variant](https://huggingface.co/microsoft/Aion-1.0-Instruct-2.3B-ONNX-WebGPU). Full setup also tests WebGPU after a successful preview.
+
+For unattended setup, `-Yes` alone skips the preview. Only supply `-AcceptAionLicense` if you have read and accepted the preview terms. The setup summary reports each component separately.
 
 ## What setup changes
 
@@ -53,8 +57,11 @@ The default selection tries all three text families independently. Passing one t
 # Inspect the machine with PowerShell 7
 .\Start.ps1 -Action Check
 
-# Select two independent components
-.\Start.ps1 -Action Setup -Models PhiSilica,Phi3
+# Try all three text families (the default selection)
+.\Start.ps1 -Action Setup -Models PhiSilica,Phi3,Aion
+
+# Install and test Aion only
+.\Start.ps1 -Action Setup -Models Aion
 
 # Test all three families and install speech and image tools
 .\Start.ps1 -Action Full
