@@ -13,12 +13,12 @@ Check Windows for missing AI components, restore what is available and test **Ph
 Open PowerShell on Windows x64, paste this line and press **Enter**. It downloads [Start.ps1](Start.ps1) to a temporary file, verifies its SHA-256 hash and launches the menu. Start as a regular user.
 
 ```powershell
-$app = Join-Path $env:TEMP "$([guid]::NewGuid()).ps1"; iwr -UseBasicParsing 'https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.0/Start.ps1' -OutFile $app -ErrorAction Stop; if ((Get-FileHash $app).Hash -eq 'E935EE51D8D810273E09E156D6102EFB95301379FD4BD033C23FF92F76F48519') { & $app } else { throw 'Download verification failed' }
+$app = Join-Path $env:TEMP "$([guid]::NewGuid()).ps1"; iwr -UseBasicParsing 'https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.1/Start.ps1' -OutFile $app -ErrorAction Stop; if ((Get-FileHash $app).Hash -eq '9A09D97119AB758AC35B54A61F26469E094DB38616EFECFD149A9BBAF6352E0A') { & $app } else { throw 'Download verification failed' }
 ```
 
 ### 2. Download Start.ps1
 
-[**Download Start.ps1**](https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.0/Start.ps1) · [Read the script](Start.ps1) · [License](LICENSE)
+[**Download Start.ps1**](https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.1/Start.ps1) · [Read the script](Start.ps1) · [License](LICENSE)
 
 To keep a local copy, download the file once. Open PowerShell in the download folder and run:
 

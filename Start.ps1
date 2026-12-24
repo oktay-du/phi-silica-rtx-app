@@ -1,5 +1,5 @@
 #Requires -Version 5.1
-# Phi Silica RTX App 1.2.0 | PolyForm Noncommercial 1.0.0
+# Phi Silica RTX App 1.2.1 | PolyForm Noncommercial 1.0.0
 [CmdletBinding()]
 param(
  [ValidateSet('Menu','Check','Setup','Full','Ask','Open','Media','Plan','Upgrade','Channels','OCR','Apps','Verify','Test','Settings','MachineRepair')][string]$Action='Menu',
@@ -1856,12 +1856,13 @@ function Get-WindowsModelState {
         if (!$script:apiState) { $script:apiState='Unknown: no state returned by Windows' }
     } catch { $script:apiState='Unavailable: '+$_.Exception.Message }
 }
-function Show-WindowsSettings {
+function Show-WindowsSettings([switch]$ReportOnly) {
     $info=Get-AIInventory
     Show-WindowsAI $info
     Get-WindowsModelState
     Write-Host "Phi Silica readiness: $script:apiState"
     Write-Host 'Ready = Windows reports the model available. Verify also checks whether it can generate.'
+    if ($ReportOnly) { return }
     Write-Host '  1  AI components     2  Windows Update     3  For developers     4  Recovery'
     Write-Host '  5  Installed apps    6  Preview channels   Enter  Back'
     switch(Read-Host 'Choose'){
