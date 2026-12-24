@@ -13,12 +13,12 @@ Check Windows for missing AI components, restore what is available and test **Ph
 Open PowerShell on Windows x64, paste this line and press **Enter**. It downloads [Start.ps1](Start.ps1) to a temporary file, verifies its SHA-256 hash and launches the menu. Start as a regular user.
 
 ```powershell
-$app = Join-Path $env:TEMP "$([guid]::NewGuid()).ps1"; iwr -UseBasicParsing 'https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.1.0/Start.ps1' -OutFile $app -ErrorAction Stop; if ((Get-FileHash $app).Hash -eq 'C33D2B1EEA2ED23B87B7600D88FE0E1E245FCE9341F715783158F35B3A46CF42') { & $app } else { throw 'Download verification failed' }
+$app = Join-Path $env:TEMP "$([guid]::NewGuid()).ps1"; iwr -UseBasicParsing 'https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.0/Start.ps1' -OutFile $app -ErrorAction Stop; if ((Get-FileHash $app).Hash -eq 'E935EE51D8D810273E09E156D6102EFB95301379FD4BD033C23FF92F76F48519') { & $app } else { throw 'Download verification failed' }
 ```
 
 ### 2. Download Start.ps1
 
-[**Download Start.ps1**](https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.1.0/Start.ps1) · [Read the script](Start.ps1) · [License](LICENSE)
+[**Download Start.ps1**](https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.0/Start.ps1) · [Read the script](Start.ps1) · [License](LICENSE)
 
 To keep a local copy, download the file once. Open PowerShell in the download folder and run:
 
@@ -45,10 +45,12 @@ Start as the **Windows user who will use the models**. Press **Enter** for all t
 | Model | Test | If the check fails |
 | --- | --- | --- |
 | Phi Silica | Native Windows AI readiness, preparation, session and a verified answer | Check Developer Mode, the graphics driver, Windows AI components and the deployment error. |
-| Phi-3 Mini | Local Ollama, model download if needed and a completed response | Check available RAM, local storage and the Ollama service. CPU inference is possible. |
-| Aion | Microsoft preview check, then ONNX WebGPU if skipped or unsuccessful | Review the runtime shown in the result. Full setup tries both paths. |
+| Phi-3 Mini | Microsoft Windows ML with DirectML, then Windows ML on CPU. Ollama is the last fallback. | Check the .NET SDK, download integrity and GPU driver. |
+| Aion | The Microsoft preview framework runs first when licensed. ONNX WebGPU is used if it fails or is skipped. | Read the preview error and check the WebGPU adapter. |
 
-Only the Phi Silica row indicates native Windows language model generation. Phi-3 and Aion run separately. A failed runtime or a missing component can be repaired even when a previous test failed. A local fallback does not enable features inside other Windows apps.
+**Three separate Microsoft paths.** Phi Silica uses the built-in Windows AI language model. Aion uses Microsoft's separately registered preview framework on compatible devices. Phi-3 Mini runs as an app-managed model through [Windows ML and ONNX Runtime GenAI](https://learn.microsoft.com/en-us/windows/ai/models/get-started-models-genai). A Windows ML deployment does not register Phi-3 as a replacement for Phi Silica in Windows Settings.
+
+The first Phi-3 setup downloads about 2.14 GB of [Microsoft Phi-3 Mini 4K ONNX weights](https://huggingface.co/microsoft/Phi-3-mini-4k-instruct-onnx) at a pinned revision and verifies every file. The script builds a local x64 test executable for Microsoft.ML.OnnxRuntimeGenAI.WinML 0.20.0. It tries DirectML, then CPU, and installs Ollama only if both fail. Run **4** to verify without new downloads. The runtime column identifies the working path. Failed attempts stay visible even when another route succeeds.
 
 ## Windows Update and hardware
 
@@ -58,11 +60,13 @@ For GPU-based Phi Silica, check [Microsoft's current requirements](https://learn
 
 ## Test individual models
 
+Choose **4** to repeat the checks. Phi-3 tries Windows ML before any fallback. Aion tests the registered preview before trying the browser runtime. When Phi Silica fails, the report leaves its native status visible and points to any other working model for local text. A different model cannot unlock the built-in Windows API.
+
 ![Switch between Phi Silica, Phi-3 Mini and Aion in the test window](images/model-test.gif)
 
 *Real window rendered with simulated replies. [View the test window](images/test-window.png)*
 
-Choose **5** and select a runtime. Enter a short prompt and click **Run test**. Each selection uses that backend only. Use **4** for a fresh report on all three. No model is downloaded by the test window.
+Choose **5** and select a runtime. Enter a short prompt and click **Run test**. Each selection uses that backend only. Use **4** for a fresh report on all three. The test window uses already installed runtimes.
 
 ## Installation details
 
@@ -92,7 +96,7 @@ Choose **5** and select a runtime. Enter a short prompt and click **Run test**. 
 # Observe a real generation check or open the optional three-model test window
 .\Start.ps1 -Action Verify
 .\Start.ps1 -Action Test
-.\Start.ps1 -Action Ask -Backend Ollama -Prompt "Explain how a heat pump works."
+.\Start.ps1 -Action Ask -Backend Phi3 -Prompt "Explain how a heat pump works."
 .\Start.ps1 -Action Ask -Backend Aion -Prompt "Summarize how a rainbow forms."
 
 # Create a new output file. Existing results are protected.

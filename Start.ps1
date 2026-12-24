@@ -1,9 +1,9 @@
 #Requires -Version 5.1
-# Phi Silica RTX App 1.1.0 | PolyForm Noncommercial 1.0.0
+# Phi Silica RTX App 1.2.0 | PolyForm Noncommercial 1.0.0
 [CmdletBinding()]
 param(
  [ValidateSet('Menu','Check','Setup','Full','Ask','Open','Media','Plan','Upgrade','Channels','OCR','Apps','Verify','Test','Settings','MachineRepair')][string]$Action='Menu',
- [ValidateSet('Auto','Windows','Ollama','Aion')][string]$Backend='Auto',
+ [ValidateSet('Auto','Windows','Phi3','Ollama','Aion')][string]$Backend='Auto',
  [ValidateSet('PhiSilica','Phi3','Aion','Media')][string[]]$Models=@('PhiSilica','Phi3','Aion'),
  [switch]$AcceptAionLicense,
  [string]$Prompt,
@@ -65,6 +65,100 @@ function Test-Ollama {
     try { return [bool](Invoke-RestMethod -MaximumRedirection 0 "$server/api/version" -TimeoutSec 3 -NoProxy).version }
     catch { return $false }
 }
+function Install-PhiWinML {
+    if ([Environment]::OSVersion.Version.Build -lt 26100) { throw 'Windows ML setup requires a recent Windows 11 release.' }
+    $dotnet=Find-Executable @("$env:ProgramFiles\dotnet\dotnet.exe",'dotnet.exe')
+    if (!$dotnet -or !(& $dotnet --list-sdks | Where-Object { $_ -match '^10\.' })) {
+        Install-WingetPackage 'Microsoft.DotNet.SDK.10'
+        $dotnet=Find-Executable @("$env:ProgramFiles\dotnet\dotnet.exe",'dotnet.exe')
+    }
+    if (!$dotnet) { throw 'Missing .NET 10 SDK for Windows ML.' }
+    $folder=Join-Path $cache 'phi3-winml'
+    $weights=Join-Path $folder 'model'
+    [void][IO.Directory]::CreateDirectory($weights)
+    $target=Join-Path $folder 'bin-1.2'
+    $proj=Join-Path $workspace 'tools/PhiMini/PhiMini.csproj'
+    if (!(Test-Path -LiteralPath "$target/PhiMini.exe")) {
+        $publish=Join-Path $workspace 'winml-build'
+        Invoke-LocalProcess $dotnet @('publish',$proj,'--configfile',"$workspace/src/NuGet.Config",'-c','Release','-r','win-x64','--nologo','-o',$publish) -Timeout 900
+        if (!(Test-Path -LiteralPath "$publish/PhiMini.exe")) { throw 'Windows ML build did not produce the test client.' }
+        if (Test-Path -LiteralPath $target) { throw 'Incomplete WinML client folder. Move bin-1.2 aside and retry.' }
+        Move-Item -LiteralPath $publish -Destination $target
+    }
+    $manifest=Get-Content -LiteralPath "$workspace/tools/PhiMini/files.json" -Raw | ConvertFrom-Json
+    $curl=Join-Path $env:SystemRoot 'System32/curl.exe'
+    foreach ($file in $manifest.files.PSObject.Properties) {
+        if ($file.Name -notmatch '^[A-Za-z0-9_][A-Za-z0-9_.-]*$') { throw 'Invalid model file name.' }
+        $dest=Join-Path $weights $file.Name
+        $size=[long]$file.Value[0]
+        $hash=$file.Value[1]
+        if ($hash -notmatch '^[A-Fa-f0-9]{64}$') { throw 'Missing model checksum.' }
+        $algo='SHA256'
+        $part="$dest.partial"
+        if ((Test-Path -LiteralPath $dest) -and (Get-Item -LiteralPath $dest).Length -eq $size -and (Get-FileHash -LiteralPath $dest -Algorithm $algo).Hash -eq $hash) { continue }
+        if ([IO.DriveInfo]::new([IO.Path]::GetPathRoot($weights)).AvailableFreeSpace -lt $size+1GB) {throw 'Insufficient space for the Microsoft Phi-3 Mini weights.'}
+        Write-Host "Microsoft Phi-3 Mini / $($file.Name)  $size bytes"
+        try {
+            Invoke-LocalProcess $curl @('--fail','--silent','--show-error','--location','--proto','=https','--proto-redir','=https','--connect-timeout','25','--retry','2','--max-filesize',"$size",'--output',$part,($manifest.base+$file.Name)) -Timeout 1800
+            if ((Get-Item -LiteralPath $part).Length -ne $size -or (Get-FileHash -LiteralPath $part -Algorithm $algo).Hash -ne $hash) { throw "Verification failed for $($file.Name)" }
+            [IO.File]::Move($part,$dest,$true)
+        } finally { if (Test-Path -LiteralPath $part) { Remove-Item -LiteralPath $part -Force } }
+    }
+}
+
+function Invoke-PhiWinML([string]$Question,[string]$Device) {
+    $location=Join-Path $cache 'phi3-winml'
+    $exe=Join-Path $location 'bin-1.2/PhiMini.exe'
+    $modelDir=Join-Path $location 'model'
+    if (!(Test-Path -LiteralPath $exe) -or !(Test-Path -LiteralPath "$modelDir/model.onnx.data")) {throw 'Windows ML client or Phi-3 weights missing. Choose Phi-3 in Setup.'}
+    $uid=[guid]::NewGuid().ToString('N')
+    $questionFile=Join-Path $workspace "$uid-prompt.txt"
+    $reply=Join-Path $workspace "$uid-reply.json"
+    try {
+        Set-Content -LiteralPath $questionFile -Value $Question -Encoding utf8NoBOM -NoNewline
+        try { Invoke-LocalProcess $exe @($questionFile,$reply,$Device,$modelDir) -Timeout 240 }
+        catch {
+            if (Test-Path -LiteralPath $reply) { throw (Get-Content -Raw -LiteralPath $reply|ConvertFrom-Json).error }
+            throw
+        }
+        $res=Get-Content -LiteralPath $reply -Raw|ConvertFrom-Json
+        if (!$res.answer -or $res.mode -ne $Device) {throw 'Empty or unexpected Windows ML response.'}
+        $script:answerEngine="Phi-3 Mini / Windows ML / $Device"
+        return $res.answer.Trim()
+    } finally { foreach ($file in $questionFile,$reply) { if (Test-Path -LiteralPath $file) {Remove-Item -LiteralPath $file -Force} } }
+}
+function Start-PhiText([string]$Question) {
+    foreach ($device in 'dml','cpu') {
+        try {
+            return Invoke-PhiWinML $Question $device
+        } catch { Write-Warning $_.Exception.Message }
+    }
+    if (!(Test-Ollama)) {throw 'Windows ML failed and Ollama is offline. Retry Setup for Phi-3.'}
+    Invoke-Text $Question
+}
+function Test-PhiMini([switch]$Setup) {
+    $query='What is 4 plus 3? Reply with the number only.'
+    if ($Setup) {
+        try { Install-PhiWinML } catch { $summary['Windows ML']='Failed: '+$_.Exception.Message;Write-Warning $_.Exception.Message }
+    }
+    foreach ($device in 'dml','cpu') {
+        $label=if ($device -eq 'dml'){'WinML DirectML'}else{'WinML CPU'}
+        Invoke-JobStep $label {
+            $answer=Invoke-PhiWinML $query $device
+            if ($answer -notmatch '\b7\b') {throw 'Phi-3 returned an unexpected answer.'}
+            Write-Host "Verified: $script:answerEngine" -ForegroundColor Green
+        }
+        if ($summary[$label] -eq 'Passed') {return}
+        if ($summary[$label] -like 'Failed: Windows ML client or Phi-3 weights missing*') {break}
+    }
+    Invoke-JobStep 'Ollama' {
+        if ($Setup) {Enable-LocalText}
+        if (!(Test-Ollama)){throw 'Ollama is offline.'}
+        $answer=Invoke-Text $query
+        if ($answer -notmatch '\b7\b') {throw 'Phi-3 Mini did not pass the answer check.'}
+    }
+}
+
 function Enable-LocalText {
     if (!(Test-Ollama)) {
         $bin=Find-Ollama
@@ -144,8 +238,9 @@ function Show-Plan {
     Write-Host "WINDOWS AI SETUP   /   Windows build $build" -ForegroundColor Cyan
     Write-Host "Recommended: $(Get-ChannelAdvice $build)"
     Write-Host 'Windows Phi Silica    Windows 11 24H2+ / Windows AI API / actual generation probe'
-    Write-Host 'Phi-3 Mini           Ollama / local GPU or CPU / independent text generation'
+    Write-Host 'Phi-3 Mini           Windows ML / DirectML, CPU, then Ollama if required'
     Write-Host 'Aion                 Microsoft preview first, then ONNX WebGPU if needed'
+    Write-Host 'Phi-3 Windows ML downloads 2.14 GB of Microsoft weights. See https://huggingface.co/microsoft/Phi-3-mini-4k-instruct-onnx for terms.'
     Write-Host 'Media                Speech, image cutout, upscaling and masked erasing'
 }
 function Show-Checks {
@@ -167,9 +262,11 @@ function Show-Checks {
         Write-Host "$toolName : $(if(Find-Executable @($toolName)){'available'}else{'not detected'})"
     }
     Write-Host ("Windows AI test bridge registered: " + (Test-Registered))
+    $mini=Join-Path $cache 'phi3-winml'
+    Write-Host "Phi-3 Windows ML client: $(Test-Path -LiteralPath "$mini/bin-1.2/PhiMini.exe")   /   Weights: $(Test-Path -LiteralPath "$mini/model/model.onnx.data")"
     if (Test-Ollama) {
         $names=(Invoke-RestMethod -MaximumRedirection 0 "$server/api/tags" -NoProxy -TimeoutSec 5).models.name
-        Write-Host "Phi-3 Mini available: $($model -in $names)"
+        Write-Host "Phi-3 Mini in Ollama: $($model -in $names)"
     }
 }
 function Start-ChannelHelper {
@@ -245,6 +342,65 @@ function Invoke-JobStep([string]$Name,[scriptblock]$Work) {
 
 function Expand-Sources([string]$Destination) {
     $payload = @{
+        'tools/PhiMini/Program.cs' = @'
+using Microsoft.ML.OnnxRuntimeGenAI;
+using System.Text;
+using System.Text.Json;
+
+if (args.Length != 4) return 2;
+var mode=args[2];
+try {
+    using var cleanup = new OgaHandle();
+    using var config = new Config(args[3]);
+    config.ClearProviders();
+    if (mode == "dml") config.AppendProvider("dml");
+    else if (mode != "cpu") throw new ArgumentException("Expected dml or cpu.");
+    using var model = new Model(config);
+    using var tokenizer = new Tokenizer(model);
+    using var stream = tokenizer.CreateStream();
+    string input = File.ReadAllText(args[0]);
+    using var seq = tokenizer.Encode("<|user|>\n" + input + "<|end|>\n<|assistant|>\n");
+    if (seq[0].Length > 3700) throw new ArgumentException("Use a shorter test prompt.");
+    using var options = new GeneratorParams(model);
+    options.SetSearchOption("max_length",seq[0].Length + 128);
+    options.SetSearchOption("do_sample",false);
+    using var generator = new Generator(model,options);
+    generator.AppendTokenSequences(seq);
+    var result = new StringBuilder();
+    while (!generator.IsDone()) {
+        generator.GenerateNextToken();
+        string piece = stream.Decode(generator.GetSequence(0)[^1]);
+        if (piece.Contains("<|end")) break;
+        result.Append(piece);
+    }
+    string answer = result.ToString().Trim();
+    if (answer.Length == 0) throw new Exception("No generated text.");
+    File.WriteAllText(args[1],JsonSerializer.Serialize(new {answer,mode}));
+    return 0;
+} catch(Exception e) {
+    File.WriteAllText(args[1],JsonSerializer.Serialize(new {error=e.Message,mode}));
+    return 1;
+}
+'@
+        'tools/PhiMini/PhiMini.csproj' = @'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <PlatformTarget>x64</PlatformTarget>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <PublishSingleFile>false</PublishSingleFile>
+    <SelfContained>false</SelfContained>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.ML.OnnxRuntimeGenAI.WinML" Version="[0.20.0]" />
+  </ItemGroup>
+</Project>
+'@
+        'tools/PhiMini/files.json' = @'
+{"base": "https://huggingface.co/microsoft/Phi-3-mini-4k-instruct-onnx/resolve/5f5f794c1c23c9d5ee142af85df02a6cc52d6945/directml/directml-int4-awq-block-128/", "files": {"added_tokens.json": [306, "f8e5a880c6c563a126d9efacb654e105fc4b66f21e5a540f04436e9487a955fb"], "config.json": [919, "132bb3dca45e641008dce2ba8bbbf3fd877cf8b76a7c18919e0bae1ef13a20ce"], "genai_config.json": [1622, "6fd7debe68ca2ec0ae5b167f310ef073ef4775e0743a0db5c4836659e887060a"], "model.onnx": [2109332, "21e1c8ca461e8affb8344832c0cae22c9125cde31ca8b58e16f4b70cb840d4c6"], "model.onnx.data": [2131292928, "7a08116579987852a8287bef1a4c39441bb151cd25ddba202a6631deaa7b04c1"], "special_tokens_map.json": [599, "810adc6e6c6ef2f56c285ef930d243358a3a9f05e36a01c5a10bafc6fac4609b"], "tokenizer.json": [1937869, "072ab882d6c7192a42f78790945d16c064691321a73251a4b18f6a380f0fbe39"], "tokenizer.model": [499723, "9e556afd44213b6bd1be2b850ebbbd98f5481437a8021afaf58ee7fb1818d347"], "tokenizer_config.json": [3441, "32f66c2bab499baaa8341819ad9a13342f957501ce1e989bcb90853a01336cc0"]}}
+'@
         'Media.ps1' = @'
 #Requires -Version 7.2
 [CmdletBinding()]
@@ -1742,19 +1898,22 @@ function Get-ActivationEvidence($Checks) {
 function Get-AvailabilityRows($State) {
     foreach ($row in @(
         @('Phi Silica','Windows AI','Native Windows AI responded.'),
-        @('Phi-3 Mini','Ollama','The local Phi-3 Mini runtime responded.'),
+        @('Phi-3 Mini','Windows ML / Ollama','Phi-3 Mini returned a verified answer.'),
         @('Aion','Microsoft preview / WebGPU','Aion returned a test response.')
     )) {
         $name,$engine,$reason=$row
         $ready='NOT TESTED'
-        $keys=if ($name -eq 'Aion') { @('Aion Preview','Aion WebGPU') }else{ @($name) }
+        $keys=if ($name -eq 'Aion') { @('Aion Preview','Aion WebGPU') }elseif ($name -eq 'Phi-3 Mini') { @('Windows ML','WinML DirectML','WinML CPU','Ollama') }else{ @($name) }
         $used=@($keys | Where-Object { $State.Contains($_) })
         $working=@($used | Where-Object { $State[$_] -eq 'Passed' })
         $failed=@($used | Where-Object { $State[$_] -like 'Failed*' })
         $details=@(foreach($k in $used) { if ($State[$k] -ne 'Passed') { "$k - $($State[$k])" } })
         if ($working.Count) {
             $ready='YES'
-            if ($name -eq 'Aion') { $engine=$working -join ' + ' }
+            if ($name -ne 'Phi Silica') {
+                $engine=$working -join ' + '
+                if ($engine -eq 'Ollama' -or $engine -eq 'Aion WebGPU') { $engine+=' (fallback)' }
+            }
             if ($details.Count) { $reason+=' '+($details -join ' / ') }
         } elseif ($failed.Count) {
             $ready='NO'
@@ -1777,7 +1936,10 @@ function Show-Availability($State,[string]$Kind='SETUP') {
     }
     if ($State.Contains('Media')) { Write-Host "Optional media: $($State['Media'])" }
     $ok=@(Get-AvailabilityRows $State | Where-Object Usable -eq 'YES').Count
-    Write-Host "$ok/3 text families answered. Only Phi Silica uses the built-in Windows language model." -ForegroundColor Cyan
+    Write-Host "$ok/3 text families answered. Windows AI, Windows ML and Microsoft preview are separate interfaces." -ForegroundColor Cyan
+    if ($State['Phi Silica'] -like 'Failed*') {
+        Write-Host 'Phi Silica: no equivalent system runtime was verified. For local text, use a working Phi-3 or Aion row above.' -ForegroundColor Yellow
+    }
     Write-Host 'NO means unavailable in this run. A failed download or missing runtime does not prove incompatible hardware.'
 }
 function Invoke-WindowsNativeProbe([switch]$Prepare) {
@@ -1807,12 +1969,7 @@ function Test-LocalAI {
     $script:windowsAfter=$null
     try { $script:windowsAfter=Get-AIInventory } catch { Write-Warning $_.Exception.Message }
     Invoke-JobStep 'Phi Silica' { Invoke-WindowsNativeProbe }
-    Invoke-JobStep 'Phi-3 Mini' {
-        if (!(Test-Ollama)) { throw 'Ollama is not responding on localhost. Start it or retry Phi-3 setup.' }
-        $localModels=(Invoke-RestMethod "$server/api/tags" -NoProxy -MaximumRedirection 0 -TimeoutSec 6).models.name
-        if ($model -notin @($localModels)) { throw "Missing $model. Run Setup with Phi3." }
-        Invoke-Text 'Respond with one word: hello.'
-    }
+    Test-PhiMini
     Invoke-JobStep 'Aion Preview' {
         $exe=Join-Path $cache 'native-client/AionSmoke.exe'
         if (!(Test-Path -LiteralPath $exe)) { throw 'Preview client not installed. Check the Aion preview terms in Setup.' }
@@ -1821,6 +1978,7 @@ function Test-LocalAI {
         $answer=Get-Content -Raw -LiteralPath $reply|ConvertFrom-Json
         if (!$answer.passed -or $answer.answer -notmatch '\bParis\b') {throw "Aion Preview returned no verified answer. $($answer.detail)"}
     }
+    if ($summary['Aion Preview'] -ne 'Passed') {
     Invoke-JobStep 'Aion WebGPU' {
         $web=Join-Path $cache 'aion-webgpu'
         $python=Join-Path $web 'venv/Scripts/python.exe'
@@ -1829,6 +1987,7 @@ function Test-LocalAI {
         Invoke-LocalProcess $python @('-I','-B','-X','utf8',"$workspace/tools/AionWebGpu.py","$web/model",$reply) -Timeout 240
         $answer=Get-Content -Raw -LiteralPath $reply | ConvertFrom-Json
         if (!$answer.passed -or !$answer.answer) { throw "Aion WebGPU failed: $($answer.detail)" }
+    }
     }
     Show-Availability $summary 'VERIFY'
 }
@@ -1846,10 +2005,8 @@ function New-TextTestJob([string]$Engine,[string]$Question) {
         $script:answerEngine=$null
         $data=switch ($Engine) {
             Windows { Use-Native 'generate' $Question }
-            Ollama {
-                if (!(Test-Ollama)) { throw 'Ollama is offline. Run setup for Phi-3 or start Ollama.' }
-                Invoke-Text $Question
-            }
+            Phi3 { Start-PhiText $Question }
+            Ollama { Invoke-Text $Question }
             Aion { Start-AionText $Question }
             default { throw 'Select exactly one model.' }
         }
@@ -1858,7 +2015,7 @@ function New-TextTestJob([string]$Engine,[string]$Question) {
         [pscustomobject]@{Engine=$script:answerEngine;Text=$response}
     }.ToString()) | Out-Null
     $defs=@{}
-    foreach ($f in 'Use-Native','Test-Registered','Invoke-LocalProcess','Test-Ollama','Invoke-Text','Start-AionText') {
+    foreach ($f in 'Use-Native','Test-Registered','Invoke-LocalProcess','Test-Ollama','Invoke-Text','Invoke-PhiWinML','Start-PhiText','Start-AionText') {
         $defs[$f]=(Get-Command $f -CommandType Function).Definition
     }
     $settings=@{appName=$appName;server=$server;model=$model;cache=$cache;workspace=$workspace}
@@ -1904,7 +2061,7 @@ function New-TestWindow([string]$Selected) {
         <TextBlock Text="WINDOWS AI    /    VERIFICATION" HorizontalAlignment="Right" VerticalAlignment="Center" Foreground="#71DFCA" FontSize="12" FontWeight="Bold"/>
         <UniformGrid Grid.Row="1" Rows="1" Columns="3" Margin="0,9,0,7">
             <Button Name="Windows" Content="Phi Silica" Margin="0,0,6,0"/>
-            <Button Name="Ollama" Content="Phi-3 Mini" Margin="3,0,3,0"/>
+            <Button Name="Phi3" Content="Phi-3 Mini" Margin="3,0,3,0"/>
             <Button Name="Aion" Content="Aion" Margin="6,0,0,0"/>
         </UniformGrid>
         <TextBlock Name="Runtime" Grid.Row="2" FontSize="14" VerticalAlignment="Center" Foreground="#AFCBDE"/>
@@ -1922,9 +2079,9 @@ function New-TestWindow([string]$Selected) {
     $reader=[Xml.XmlNodeReader]::new($layout)
     try { $window=[Windows.Markup.XamlReader]::Load($reader) } finally { $reader.Close() }
     $controls=@{}
-    foreach ($key in 'Windows','Ollama','Aion','Runtime','Question','Run','Answer','Clear','State') { $controls[$key]=$window.FindName($key) }
+    foreach ($key in 'Windows','Phi3','Aion','Runtime','Question','Run','Answer','Clear','State') { $controls[$key]=$window.FindName($key) }
     $state=@{Engine=$null;Job=$null;Closing=$false}
-    $backends=@{Windows='Phi Silica   /   Windows AI API';Ollama="Phi-3 Mini   /   Ollama   /   $model";Aion='Aion   /   Microsoft preview or ONNX WebGPU'}
+    $backends=@{Windows='Phi Silica   /   Windows AI API';Phi3="Phi-3 Mini   /   Windows ML first   /   Ollama fallback";Aion='Aion   /   Microsoft preview first   /   WebGPU fallback'}
     $choose={
         param($Which)
         $state.Engine=$Which
@@ -1937,6 +2094,7 @@ function New-TestWindow([string]$Selected) {
         $controls.State.Text='Ready for a local test. No setup or downloads are started here.'
     }.GetNewClosure()
     foreach ($key in $backends.Keys) { $controls[$key].Add_Click({param($sender,$eventArgs) & $choose $sender.Name}.GetNewClosure()) }
+    if ($Selected -eq 'Ollama') { $Selected='Phi3' }
     & $choose $(if ($Selected -eq 'Auto'){'Windows'}else{$Selected})
     $timer=[Windows.Threading.DispatcherTimer]::new()
     $timer.Interval=[TimeSpan]::FromMilliseconds(180)
@@ -1947,7 +2105,7 @@ function New-TestWindow([string]$Selected) {
         $controls.Answer.Clear()
         try {
             $state.Job=& $runner $state.Engine $controls.Question.Text
-            foreach ($x in 'Run','Clear','Ollama','Aion','Windows','Question') { $controls[$x].IsEnabled=$false }
+            foreach ($x in 'Run','Clear','Phi3','Aion','Windows','Question') { $controls[$x].IsEnabled=$false }
             $controls.State.Text='Waiting for the selected runtime...'
             $timer.Start()
         } catch { $controls.Answer.Text=$_.Exception.Message;$controls.State.Text='Test failed. Run Setup for this model.' }
@@ -1973,7 +2131,7 @@ function New-TestWindow([string]$Selected) {
             $controls.Answer.Text=$_.Exception.GetBaseException().Message
         } finally {
             $running.Worker.Dispose();$state.Job=$null
-            foreach ($x in 'Run','Clear','Ollama','Aion','Windows','Question') { $controls[$x].IsEnabled=$true }
+            foreach ($x in 'Run','Clear','Phi3','Aion','Windows','Question') { $controls[$x].IsEnabled=$true }
             if ($state.Closing) { $window.Close() }
         }
     }.GetNewClosure())
@@ -2045,13 +2203,13 @@ function Start-Setup {
         try { $script:windowsAfter=Get-AIInventory } catch { Write-Warning 'Windows status refresh was unavailable.' }
     }
     if ('Phi3' -in $Models) {
-        Invoke-JobStep 'Phi-3 Mini' { Enable-LocalText; Invoke-Text 'Respond with one word: hello.' }
+        Test-PhiMini -Setup
     }
     if ('Aion' -in $Models) {
         if ($script:acceptedPreview) {
             Invoke-JobStep 'Aion Preview' { Invoke-Aion 1 }
         } else { $summary['Aion Preview']='Skipped: terms not accepted' }
-        if ($summary['Aion Preview'] -ne 'Passed' -or $Action -eq 'Full') {
+        if ($summary['Aion Preview'] -ne 'Passed') {
             Invoke-JobStep 'Aion WebGPU' { Invoke-AionWebGpu }
         }
     }
@@ -2090,19 +2248,18 @@ function Start-Assistant {
         Apps { Start-Process 'ms-settings:appsfeatures' }
         Setup { Start-Setup }
         Full { $script:Models=@('PhiSilica','Phi3','Aion','Media');Start-Setup }
-        Open { if ($Backend -in 'Aion','Ollama') { Open-TestWindow } else { Open-Native } }
+        Open { if ($Backend -in 'Aion','Phi3','Ollama') { Open-TestWindow } else { Open-Native } }
         Ask {
             if (!$Prompt) { $Prompt=Read-Host 'Question' }
             if ($Backend -eq 'Windows') { Use-Native 'generate' $Prompt;return }
             if ($Backend -eq 'Aion') { Start-AionText $Prompt;return }
-            if ($Backend -eq 'Ollama') { Enable-LocalText;Invoke-Text $Prompt;return }
+            if ($Backend -eq 'Phi3') { Start-PhiText $Prompt;return }
+            if ($Backend -eq 'Ollama') { Invoke-Text $Prompt;return }
             if (Test-Registered) {
                 try { Use-Native 'generate' $Prompt;return } catch { Write-Warning $_.Exception.Message }
             }
-            if (Test-Ollama) {
-                try { Invoke-Text $Prompt;return } catch { Write-Warning $_.Exception.Message }
-            }
-            Start-AionText $Prompt
+            try { Start-AionText $Prompt;return } catch { Write-Warning $_.Exception.Message }
+            Start-PhiText $Prompt
         }
         OCR {
             if (!$InputFile) { $InputFile=Read-Host 'Local image' }
@@ -2142,7 +2299,7 @@ function Start-Menu {
         if ($pick -eq '5') {
             $n=Read-Host 'Select a test: 1 Phi Silica (default), 2 Phi-3 Mini, 3 Aion'
             if ($n -notmatch '^[123]?$') { continue }
-            $Backend=@('Auto','Windows','Ollama','Aion')[[int]$n]
+            $Backend=@('Auto','Windows','Phi3','Aion')[[int]$n]
         }
         try { Start-Assistant } catch { Write-Host $_.Exception.Message -ForegroundColor Yellow }
     } while ($true)
