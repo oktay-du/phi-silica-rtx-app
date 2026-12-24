@@ -1,8 +1,8 @@
-﻿#Requires -Version 5.1
-# Phi Silica RTX App 1.0.0 | PolyForm Noncommercial 1.0.0
+#Requires -Version 5.1
+# Phi Silica RTX App 1.1.0 | PolyForm Noncommercial 1.0.0
 [CmdletBinding()]
 param(
- [ValidateSet('Menu','Check','Setup','Full','Ask','Open','Media','Plan','Upgrade','Channels','OCR','Apps')][string]$Action='Menu',
+ [ValidateSet('Menu','Check','Setup','Full','Ask','Open','Media','Plan','Upgrade','Channels','OCR','Apps','Verify','Test','Settings','MachineRepair')][string]$Action='Menu',
  [ValidateSet('Auto','Windows','Ollama','Aion')][string]$Backend='Auto',
  [ValidateSet('PhiSilica','Phi3','Aion','Media')][string[]]$Models=@('PhiSilica','Phi3','Aion'),
  [switch]$AcceptAionLicense,
@@ -11,9 +11,12 @@ param(
  [ValidateSet('speech','cutout','scale','erase')][string]$Tool,
  [ValidateSet('en','de','fr','it','tr','es')][string]$Language='en',
  [string]$Components,
+ [switch]$RepairDisabled,
  [switch]$Yes
 )
 $ErrorActionPreference='Stop'
+$script:apiState='Not tested'
+$script:windowsAfter=$null
 $root=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'PhiSilicaRTXApp'
 $server='http://127.0.0.1:11434'
 $model='phi3:mini'
@@ -90,6 +93,7 @@ function Invoke-Text([string]$Question) {
     $body=@{model=$model;prompt=$Question;stream=$false;keep_alive=0;options=@{num_predict=256}}|ConvertTo-Json -Compress
     $reply=Invoke-RestMethod -MaximumRedirection 0 "$server/api/generate" -Method Post -NoProxy -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($body)) -TimeoutSec 240
     if (!$reply.done -or [string]::IsNullOrWhiteSpace($reply.response)) { throw 'The local model returned an empty or incomplete response.' }
+    $script:answerEngine="Ollama / $model"
     Write-Host "Ollama / $model" -ForegroundColor Green
     $reply.response.Trim()
 }
@@ -105,7 +109,9 @@ function Open-Native {
 function Setup-Native {
     if ([Environment]::OSVersion.Version.Build -lt 26100) { throw 'Upgrade to stable Windows 11 24H2 or later for this package.' }
 
-    if (!(Test-Registered)) {
+    if (!(Get-Command Get-AppxPackage -ErrorAction SilentlyContinue)) { throw "Windows app package tools are missing. Run Windows Update or repair Windows first." }
+    $current=Get-AppxPackage -Name $appName | Where-Object Publisher -eq 'CN=LocalAI' | Select-Object -First 1
+    if (!$current -or [version]$current.Version -lt [version]'1.1.0.0' -or !(Test-Registered)) {
         if (!(Get-Command Add-AppxPackage -ErrorAction SilentlyContinue)) { throw 'Windows app registration is unavailable. Try Windows Update on the stable channel.' }
         $dotnet=Find-Executable @("$env:ProgramFiles\dotnet\dotnet.exe",'dotnet.exe')
         if (!$dotnet -or !(& $dotnet --list-sdks | Where-Object { $_ -match '^10\.' })) {
@@ -117,31 +123,25 @@ function Setup-Native {
         $out=Join-Path $root ("native-"+[guid]::NewGuid().ToString('N'))
         Invoke-LocalProcess $dotnet @('publish',$project,'--configfile',"$workspace/src/NuGet.Config",'-c','Release','-r','win-x64','--nologo','-o',$out) -Timeout 900
         Copy-Item -LiteralPath "$workspace/src/AppxManifest.xml","$workspace/src/Silica.png" -Destination $out
-        Add-AppxPackage -Register "$out/AppxManifest.xml" -ErrorAction Stop
+        try { Add-AppxPackage -Register "$out/AppxManifest.xml" -ErrorAction Stop }
+        catch { throw "Windows could not register the test bridge. Check Developer Mode or device policy. $($_.Exception.Message)" }
     }
     if (!(Test-Registered)) { throw 'Registration was not verified.' }
     $alias=Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\PhiSilicaRTXApp.exe'
     if (!(Test-Path -LiteralPath $alias)) { throw 'Windows did not provide the app execution alias.' }
     $registered=Get-AppxPackage -Name $appName | Where-Object Publisher -eq 'CN=LocalAI' | Select-Object -First 1
     if (!$registered -or !(Test-Path -LiteralPath (Join-Path $registered.InstallLocation 'PhiRTX.exe'))) { throw 'Missing native executable after registration.' }
-    $job=Join-Path $workspace 'probe.json'
-    $reply=Join-Path $workspace 'reply.json'
-    Set-Content -LiteralPath $job -Value '{"Mode":"prepare","Prompt":"Reply with the number 7 only."}' -Encoding utf8NoBOM
-    Invoke-LocalProcess $alias @('--model-request',$job,$reply) -Timeout 1080
-    $checks=Get-Content -Raw -LiteralPath $reply | ConvertFrom-Json
-    if (!($checks | Where-Object { $_.Operation -eq 'generate' -and $_.Text -match '\b7\b' })) { throw 'The Windows model did not confirm the sample response.' }
-    Write-Host 'Phi Silica answered the test prompt.' -ForegroundColor Green
+    Invoke-WindowsNativeProbe -Prepare
 }
-
 
 function Get-ChannelAdvice([int]$Build, [bool]$PreviewRequired=$false) {
     if ($Build -lt 26100) { return 'Stable Windows 11 via Windows Update' }
-    if ($PreviewRequired) { return 'Release Preview first. Use Beta only if the feature is explicitly listed for Beta.' }
+    if ($PreviewRequired) { return 'Phi Silica GPU preview: check the Microsoft Experimental channel requirements first.' }
     return 'Stable Windows Update. A channel change will not add missing hardware.'
 }
 function Show-Plan {
     $build=[Environment]::OSVersion.Version.Build
-    Write-Host "PHI SILICA RTX APP   /   Windows build $build" -ForegroundColor Cyan
+    Write-Host "WINDOWS AI SETUP   /   Windows build $build" -ForegroundColor Cyan
     Write-Host "Recommended: $(Get-ChannelAdvice $build)"
     Write-Host 'Windows Phi Silica    Windows 11 24H2+ / Windows AI API / actual generation probe'
     Write-Host 'Phi-3 Mini           Ollama / local GPU or CPU / independent text generation'
@@ -153,20 +153,20 @@ function Show-Checks {
     Write-Host 'Read-only check. Package presence alone does not confirm usable inference.'
     Write-Host ('Windows build '+[Environment]::OSVersion.Version.Build)
     if ($IsWindows) {
-        Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue | Select-Object @{n='Installed RAM (GiB)';e={[Math]::Round($_.TotalPhysicalMemory/1GB,1)}}
+        Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue | Select-Object @{n='Installed RAM (GiB)';e={[Math]::Round($_.TotalPhysicalMemory/1GB,1)}} | Format-Table | Out-Host
         $accelerator=Get-PnpDevice -Class ComputeAccelerator -PresentOnly -ErrorAction SilentlyContinue
         Write-Host ('Compute accelerator entries: '+@($accelerator).Count+'. Detection is advisory.')
     }
     Show-Plan
     if (!$IsWindows) { return }
-    Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Select-Object Name,DriverVersion
+    Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Select-Object Name,DriverVersion | Format-Table -AutoSize | Out-Host
     foreach($pkg in 'Microsoft.WindowsAppRuntime*','Microsoft.Aion*','Microsoft.WindowsWorkload*','MicrosoftWindows.Client.AIX') {
-        Get-AppxPackage -Name $pkg -ErrorAction SilentlyContinue | Select-Object Name,Version,Status
+        Get-AppxPackage -Name $pkg -ErrorAction SilentlyContinue | Select-Object Name,Version,Status | Format-Table -AutoSize | Out-Host
     }
     foreach ($toolName in 'winget.exe','pwsh.exe','dotnet.exe','ollama.exe','ffmpeg.exe') {
         Write-Host "$toolName : $(if(Find-Executable @($toolName)){'available'}else{'not detected'})"
     }
-    Write-Host ("Phi Silica app registered: " + (Test-Registered))
+    Write-Host ("Windows AI test bridge registered: " + (Test-Registered))
     if (Test-Ollama) {
         $names=(Invoke-RestMethod -MaximumRedirection 0 "$server/api/tags" -NoProxy -TimeoutSec 5).models.name
         Write-Host "Phi-3 Mini available: $($model -in $names)"
@@ -174,7 +174,8 @@ function Show-Checks {
 }
 function Start-ChannelHelper {
     Write-Host 'Recommendation: Stay on Stable when the current build has the API.' -ForegroundColor Cyan
-    Write-Host 'For a documented preview-only feature, choose Release Preview first. Use Beta only if Microsoft lists the feature for that channel.'
+    Write-Host 'For the Phi Silica GPU preview, Microsoft lists Experimental build 26300.8553 or newer, Developer Mode and a supported driver.'
+    Write-Host 'Check current availability first: https://learn.microsoft.com/windows/ai/apis/phi-silica'
     Write-Host 'A preview cannot add physical hardware. Some features depend on rollout, drivers, region and edition.'
     Write-Host 'Switching channels may change diagnostic settings and can require a clean installation to return. Review the release notes and back up your data.'
     Write-Host '1  Open Windows Insider settings   2  View OfflineInsiderEnroll on GitHub   Enter  Back'
@@ -184,7 +185,7 @@ function Start-ChannelHelper {
     }
 }
 function Use-Native([string]$Mode,[string]$Text) {
-    if (!(Test-Registered)) { throw 'The Windows app is not registered. Run Setup.' }
+    if (!(Test-Registered)) { throw 'The Phi Silica test bridge is missing. Use Setup first.' }
     $alias=Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\PhiSilicaRTXApp.exe'
     $id=[guid]::NewGuid().ToString('N')
     $job=Join-Path $workspace "$id-in.json"
@@ -194,6 +195,7 @@ function Use-Native([string]$Mode,[string]$Text) {
     $checks=Get-Content -Raw -LiteralPath $reply | ConvertFrom-Json
     $result=$checks | Where-Object Operation -eq $Mode | Select-Object -Last 1
     if (!($result.Text) -or $result.Status -notin @('Complete','Completed','Success','Ready')) { throw 'Windows AI returned no complete result.' }
+    $script:answerEngine="Windows AI / $Mode"
     Write-Host "Windows AI / $Mode" -ForegroundColor Green
     $result.Text
 }
@@ -209,7 +211,8 @@ function Start-AionText([string]$Text) {
             Invoke-LocalProcess $nativeExe @($answerPath,$inputPath) -Timeout 260
             $reply=Get-Content -Raw -LiteralPath $answerPath | ConvertFrom-Json
             if (!$reply.passed -or !$reply.answer) { throw 'Aion native returned no answer.' }
-            Write-Host 'Aion / Microsoft preview' -ForegroundColor Green
+            $script:answerEngine='Aion / Microsoft preview'
+            $script:answerEngine='Aion / Microsoft preview'; Write-Host $script:answerEngine -ForegroundColor Green
             $reply.answer
             return
         } catch { Write-Warning $_.Exception.Message }
@@ -224,7 +227,8 @@ function Start-AionText([string]$Text) {
     Invoke-LocalProcess $exe @('-I','-B','-X','utf8',"$workspace/tools/AionWebGpu.py","$web/model",$result,$req) -Timeout 240
     $reply=Get-Content -LiteralPath $result -Raw | ConvertFrom-Json
     if (!$reply.passed -or !$reply.answer) { throw 'Aion did not return an answer.' }
-    Write-Host 'Aion / WebGPU' -ForegroundColor Green
+    $script:answerEngine='Aion / WebGPU'
+    $script:answerEngine='Aion / WebGPU'; Write-Host $script:answerEngine -ForegroundColor Green
     $reply.answer
 }
 function Invoke-JobStep([string]$Name,[scriptblock]$Work) {
@@ -312,9 +316,9 @@ Write-Host "Saved $dest" -ForegroundColor Green
  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
  xmlns:systemai="http://schemas.microsoft.com/appx/manifest/systemai/windows10"
  IgnorableNamespaces="uap uap5 uap10 rescap systemai">
-  <Identity Name="LocalAI.PhiSilicaRTXApp" Publisher="CN=LocalAI" Version="1.0.0.0" ProcessorArchitecture="x64" />
+  <Identity Name="LocalAI.PhiSilicaRTXApp" Publisher="CN=LocalAI" Version="1.1.0.0" ProcessorArchitecture="x64" />
   <Properties>
-    <DisplayName>Phi Silica RTX App</DisplayName>
+    <DisplayName>Phi Silica Test</DisplayName>
     <PublisherDisplayName>Local AI</PublisherDisplayName>
     <Logo>Silica.png</Logo>
   </Properties>
@@ -325,7 +329,7 @@ Write-Host "Saved $dest" -ForegroundColor Green
   </Dependencies>
   <Applications>
     <Application Id="Silica" Executable="PhiRTX.exe" EntryPoint="Windows.FullTrustApplication">
-      <uap:VisualElements DisplayName="Phi Silica RTX App" Description="Use Phi Silica on supported Windows devices" BackgroundColor="transparent" Square150x150Logo="Silica.png" Square44x44Logo="Silica.png" />
+      <uap:VisualElements DisplayName="Phi Silica Test" Description="Use Phi Silica on supported Windows devices" BackgroundColor="transparent" Square150x150Logo="Silica.png" Square44x44Logo="Silica.png" />
       <Extensions>
         <uap5:Extension Category="windows.appExecutionAlias" EntryPoint="Windows.FullTrustApplication">
           <uap5:AppExecutionAlias><uap5:ExecutionAlias Alias="PhiSilicaRTXApp.exe"/></uap5:AppExecutionAlias>
@@ -412,10 +416,14 @@ internal static class NativeModelRequest
 
             if (request.Mode == "prepare")
             {
-                if (LanguageModel.GetReadyState().ToString() == "NotReady")
+                var stateBefore = LanguageModel.GetReadyState().ToString();
+                if (stateBefore == "NotSupportedOnCurrentSystem" || stateBefore == "DisabledByPolicy")
+                    throw new InvalidOperationException("Windows AI state: " + stateBefore);
+                if (stateBefore == "NotReady")
                 {
                     var preparation = await LanguageModel.EnsureReadyAsync().AsTask().WaitAsync(TimeSpan.FromMinutes(15));
                     checks.Add(new Check("EnsureReadyAsync", preparation.Status.ToString()));
+                    checks.Add(new Check("GetReadyStateAfter", LanguageModel.GetReadyState().ToString()));
                     Save();
                 }
                 request = request with { Mode = "generate" };
@@ -643,7 +651,7 @@ internal sealed class Phi : Window {
     }
     static TextBlock Label(string s,int size,string color)=>new(){Text=s,FontSize=size,Foreground=Ink(color),FontWeight=FontWeights.SemiBold,VerticalAlignment=VerticalAlignment.Center};
     public Phi(){
-        Title="Phi Silica RTX App"; Width=820; Height=685; MinWidth=550; MinHeight=510;
+        Title="Phi Silica | Windows AI test"; Width=820; Height=685; MinWidth=550; MinHeight=510;
         WindowStartupLocation=WindowStartupLocation.CenterScreen; Background=Ink("#101923");
         FontFamily=new FontFamily("Segoe UI"); FontSize=15;
         Icon=new System.Windows.Media.Imaging.BitmapImage(new Uri(Path.Combine(AppContext.BaseDirectory,"Silica.png")));
@@ -1072,7 +1080,7 @@ function Invoke-AionWebGpu {
         if (!(Test-Path -LiteralPath $resultPath)) { throw }
     }
     $result = Get-Content -LiteralPath $resultPath -Raw | ConvertFrom-Json
-    if (!$result.passed) { throw "Aion WebGPU test failed. $($result.detail) $($result.answer)" }
+    if (!$result.passed -or [string]::IsNullOrWhiteSpace($result.answer)) { throw "Aion WebGPU test failed. $($result.detail) $($result.answer)" }
     return "WebGPU: $($result.answer)"
 }
 '@
@@ -1470,29 +1478,576 @@ if __name__=='__main__':
     }
 }
 
+function Get-AIPageState([string]$Rule) {
+    if ([string]::IsNullOrWhiteSpace($Rule)) { return 'No filter' }
+    $mode,$items=$Rule.Split(':',2)
+    if (!$items -or $mode -notin 'hide','showonly') { return 'Unknown filter' }
+    $listed='aicomponents' -in @($items.Split(';')|ForEach-Object {$_.Trim()})
+    if (($mode -eq 'hide') -eq $listed) { return 'Hidden' }
+    return 'Allowed by filter'
+}
+function Get-AIInventory {
+    $base='SOFTWARE\Microsoft\Windows\CurrentVersion'
+    $pageKey="$base\Policies\Explorer"
+    $sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $flags=[ordered]@{}
+    foreach ($scope in 'HKLM','HKCU') {
+        $path=$scope+':\'+$pageKey
+        $flags[$scope]=(Get-ItemProperty -LiteralPath $path -ErrorAction SilentlyContinue).SettingsPageVisibility
+    }
+    $status=[ordered]@{}
+    foreach ($name in 'WSAIFabricSvc','AppXSvc','ClipSVC','InstallService','BITS','DoSvc','wuauserv','CryptSvc') {
+        $entry=Get-Service -Name $name -ErrorAction SilentlyContinue
+        $status[$name]=if (!$entry){'Missing'}elseif($entry.StartType -eq 'Disabled'){'Disabled'}else{"$($entry.Status) / $($entry.StartType)"}
+    }
+    $apps=@()
+    $appError=$null
+    try { $apps=@(Get-AppxPackage -ErrorAction Stop | Where-Object { $_.Name -match '^(MicrosoftWindows\.Client\.(CoreAI|AIX)|Microsoft\.WindowsWorkload|WindowsWorkload\.|Microsoft\.Aion|Microsoft\.WindowsAppRuntime\.|Microsoft\.DesktopAppInstaller)' }) }
+    catch { $appError=$_.Exception.Message }
+    $eol="HKLM:\$base\Appx\AppxAllUserStore\EndOfLife\$sid"
+    $removed='No matching marker found'
+    try {
+        if (Test-Path -LiteralPath $eol -ErrorAction Stop) {
+            if (Get-ChildItem -LiteralPath $eol -ErrorAction Stop | Where-Object PSChildName -like 'MicrosoftWindows.Client.CoreAI_*') { $removed='Removal marker found' }
+        }
+    } catch { $removed='Unknown (access restricted)' }
+    $cv=Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+    $current=[int]$cv.CurrentBuildNumber
+    $paused=(Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings' -ErrorAction SilentlyContinue).PauseUpdatesExpiryTime
+    $until=[DateTimeOffset]::MinValue
+    $blocked=[DateTimeOffset]::TryParse([string]$paused,[ref]$until) -and $until -gt [DateTimeOffset]::Now
+    $reboot=(Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending') -or (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired')
+    $deviceFlag=(Get-ItemProperty -LiteralPath "HKLM:\$base\AppModelUnlock" -ErrorAction SilentlyContinue).AllowDevelopmentWithoutDevLicense
+    $governed=(Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue).PartOfDomain -or
+        (Test-Path 'HKLM:\SOFTWARE\Microsoft\Provisioning\OMADM\Accounts\*') -or
+        (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Group Policy\History\*')
+    $systemPkgs=@($apps | Where-Object Name -eq 'MicrosoftWindows.Client.CoreAI')
+    $lm=@($apps|Where-Object Name -match '^WindowsWorkload\.(Data\.LanguageModel|LanguageModel)(\.|$)')
+    $pkgState=if ($appError) {'Unknown: package query failed'}elseif(!$systemPkgs.Count){'Not registered for this user'}else{[string]$systemPkgs[0].Status}
+    $installed=if ($appError) {'Unknown'}elseif ($lm.Count){($lm.Name -join ', ')}else{'No matching per-user workload. Check Windows AI components.'}
+    [pscustomobject]@{
+        Build=$current;Revision=$cv.UBR;Release=$cv.DisplayVersion;Filters=$flags;Services=$status;Managed=$governed
+        Core=$pkgState;Removal=$removed;Workloads=$installed;UpdatePaused=$blocked;Restart=$reboot
+        DeveloperMode=if($deviceFlag -eq 1){'On'}elseif($deviceFlag -eq 0){'Off'}else{'Not explicitly enabled'}
+        NotepadDisabled=((Get-ItemProperty 'HKLM:\SOFTWARE\Policies\WindowsNotepad' -ErrorAction SilentlyContinue).DisableAIFeatures -eq 1)
+        SettingsVisible=if (@($flags.Values|ForEach-Object{Get-AIPageState $_}) -contains 'Hidden') {'Hidden by policy'}else{'No explicit hide detected'}
+    }
+}
+function Show-WindowsAI($Info) {
+    Write-Host 'WINDOWS AI   /   DEVICE AND COMPONENTS' -ForegroundColor Cyan
+    Write-Host ("Windows {0}  /  {1}.{2}   Update paused: {3}   Restart pending: {4}" -f $Info.Release,$Info.Build,$Info.Revision,$Info.UpdatePaused,$Info.Restart)
+    Write-Host "Settings > System > AI components: $($Info.SettingsVisible)"
+    Write-Host "CoreAI: $($Info.Core)   /   $($Info.Removal)"
+    Write-Host "Model package evidence: $($Info.Workloads)"
+    Write-Host "Developer Mode: $($Info.DeveloperMode)   /   Notepad AI policy disabled: $($Info.NotepadDisabled)"
+    foreach ($key in $Info.Services.Keys) {
+        if ($key -eq 'WSAIFabricSvc' -or $Info.Services[$key] -in 'Disabled','Missing') { Write-Host "$key : $($Info.Services[$key])" }
+    }
+    Write-Host 'A stopped trigger-start service is normal. Recall, Copilot and Notepad preferences are separate from Phi Silica.'
+    if ($Info.Managed) { Write-Warning 'Management indicators detected. Local policy changes are skipped.' }
+    if ($Info.Build -lt 26100) { Write-Warning 'Use stable Windows Update first. The native test needs build 26100 or later.' }
+    if ($Info.Restart) { Write-Warning 'A Windows restart is pending. Restart and run Verify afterwards.' }
+    if ($Info.UpdatePaused) { Write-Warning 'Resume updates in Windows Update if you want to receive missing components.' }
+    if ($Info.Removal -eq 'Removal marker found') { Write-Warning 'CoreAI removal marker detected. Windows servicing may need to restore the payload.' }
+    if ($Info.DeveloperMode -ne 'On') { Write-Host 'GPU access or local test-package registration may require Developer Mode. Check Settings > System > For developers.' }
+    Write-Host 'GPU preview: check Developer Mode, the manufacturer driver and Windows build 26300.8553+ on Experimental. See menu 8 for requirements.'
+    Write-Host "Recommended channel: $(Get-ChannelAdvice $Info.Build)"
+}
+function Save-WindowsAIState($Info) {
+    $backupPath=Join-Path $root 'backups'
+    [void][IO.Directory]::CreateDirectory($backupPath)
+    $name='windows-ai-'+(Get-Date -Format yyyyMMdd-HHmmss)+'-'+[Guid]::NewGuid().ToString('N').Substring(0,6)+'.json'
+    $path=Join-Path $backupPath $name
+    $Info | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $path -Encoding utf8NoBOM -NoClobber
+    if (!(Get-Content -LiteralPath $path -Raw|ConvertFrom-Json).Services) { throw 'Could not verify the settings snapshot.' }
+    Write-Host "Settings snapshot: $name" -ForegroundColor DarkCyan
+}
+function Repair-WindowsAI($Info,[switch]$MachineOnly) {
+    $admin=([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    $changed=$false
+    $targets=@('WSAIFabricSvc','wuauserv','BITS','AppXSvc','ClipSVC','InstallService','DoSvc','CryptSvc')
+    $blocked=@($targets | Where-Object { $Info.Services[$_] -eq 'Disabled' })
+    $hidden=@('HKLM','HKCU'|Where-Object { $Info.Filters[$_] -eq 'hide:aicomponents' })
+    if ($MachineOnly) {
+        if (!$admin) { throw 'Administrator rights are required for machine repair.' }
+        $hidden=@($hidden | Where-Object { $_ -eq 'HKLM' })
+    }
+    if ($blocked.Count -or $hidden.Count) {
+        if ($Info.Managed) { Write-Warning 'Ask your administrator to review disabled Windows services or hidden Settings pages.' }
+        else {
+            if (!$admin -and ($blocked.Count -or 'HKLM' -in $hidden)) {
+                Write-Host "Disabled services: $($blocked -join ', '). Machine AI page filter: $('HKLM' -in $hidden)"
+                Write-Host 'Only machine repairs require elevation. The elevated window checks again and asks for REPAIR. User setup stays here.'
+                if (!$Yes -and (Read-Host 'Open an administrator window to review these repairs? [y/N]') -in 'y','yes','j','ja') {
+                    try {
+                        if (!$PSCommandPath -or !(Test-Path -LiteralPath $PSCommandPath -PathType Leaf)) { throw 'Save Start.ps1 locally first.' }
+                        $hostExe=Join-Path $PSHOME 'pwsh.exe'
+                        $child=Start-Process -FilePath $hostExe -Verb RunAs -ArgumentList ('-NoProfile -File "' + $PSCommandPath + '" -Action MachineRepair') -PassThru -Wait
+                        if ($child.ExitCode) { Write-Warning 'The administrator step did not finish. Check services again.' }
+                    } catch { Write-Warning "Machine repairs skipped: $($_.Exception.Message)" }
+                }
+
+            }
+            $permit=$false
+            $editable=@($hidden | Where-Object { $_ -eq 'HKCU' -or $admin })
+            if (($admin -and $blocked.Count) -or $editable.Count) {
+                Write-Host "Disabled services: $($blocked -join ', '). Hidden AI page: $($hidden -join ', ')."
+                $permit=$RepairDisabled -or (!$Yes -and (Read-Host 'Type REPAIR to restore disabled AI delivery services to demand start and unhide the AI page') -ceq 'REPAIR')
+            }
+            if ($permit) {
+                if ($admin) {
+                    foreach ($svc in $blocked) {
+                        try {
+                            if ((Get-Service -Name $svc).StartType -eq 'Disabled') {
+                                Set-Service -Name $svc -StartupType Manual -ErrorAction Stop
+                                $changed=$true
+                                Write-Host "Restored demand start: $svc"
+                            }
+                        } catch { Write-Warning "$svc : $($_.Exception.Message)" }
+                    }
+                }
+                foreach ($scope in $editable) {
+                    $path=$scope+':\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer'
+                    try {
+                        if ((Get-ItemPropertyValue -LiteralPath $path -Name SettingsPageVisibility) -eq 'hide:aicomponents') {
+                            Remove-ItemProperty -LiteralPath $path -Name SettingsPageVisibility -ErrorAction Stop
+                            $changed=$true
+                            Write-Host "Restored AI components visibility ($scope)."
+                        }
+                    } catch { Write-Warning $_.Exception.Message }
+                }
+            }
+        }
+    }
+    if ($MachineOnly) { return }
+    if ($Info.Services['WSAIFabricSvc'] -like 'Stopped*' -or ($admin -and $changed)) {
+        try {
+            $service=Get-Service -Name WSAIFabricSvc -ErrorAction Stop
+            if ($service.StartType -ne 'Disabled' -and $service.Status -eq 'Stopped' -and $admin) { Start-Service -Name WSAIFabricSvc -ErrorAction Stop }
+        } catch { Write-Warning "Windows AI service: $($_.Exception.Message)" }
+    }
+    if (!$Info.Managed -and $Info.Core -notin 'Ok','Unknown: package query failed' -and $Info.Build -ge 26100) {
+        try {
+            $family='MicrosoftWindows.Client.CoreAI_cw5n1h2txyewy'
+            $manifest=Join-Path $env:SystemRoot "SystemApps/$family/AppxManifest.xml"
+            if (Test-Path -LiteralPath $manifest) {
+                Add-AppxPackage -Register $manifest -DisableDevelopmentMode -ErrorAction Stop
+            } else {
+                if (!(Get-Command Add-AppxPackage).Parameters.ContainsKey('RegisterByFamilyName')) {
+                    throw 'No staged manifest or supported family registration found.'
+                }
+                Add-AppxPackage -RegisterByFamilyName -MainPackage $family -ErrorAction Stop
+            }
+            if (!(Get-AppxPackage -Name 'MicrosoftWindows.Client.CoreAI' | Where-Object Status -eq 'Ok')) { throw 'CoreAI still missing after registration.' }
+            Write-Host 'Restored Windows CoreAI registration for this user.'
+        } catch { Write-Warning "CoreAI: $($_.Exception.Message) Try stable Windows Update, including optional AI components." }
+    }
+}
+
+
+function Request-AIUpdates {
+    Write-Host 'Windows Update will scan for applicable AI items only. OS upgrades and drivers remain in Settings.'
+    $session=New-Object -ComObject Microsoft.Update.Session
+    $session.ClientApplicationID='Windows AI Setup'
+    $search=$session.CreateUpdateSearcher()
+    $scan=$search.Search("IsInstalled=0 and IsHidden=0 and Type='Software'")
+    $set=New-Object -ComObject Microsoft.Update.UpdateColl
+    foreach($item in $scan.Updates){
+        if ($item.Title -notmatch '(?i)\b(Phi Silica|Windows AI Fabric|Windows AI component[s]?|WindowsWorkload\.LanguageModel)\b' -or
+            $item.Title -match '(?i)preview|insider|feature update|cumulative update|driver|security update') {continue}
+        Write-Host ('  Offered by Windows Update: '+$item.Title)
+        if ($item.EulaAccepted -and !$item.InstallationBehavior.CanRequestUserInput) { [void]$set.Add($item) }
+        else { Write-Host '  This package needs interactive consent in Windows Update.' }
+    }
+    if (!$set.Count) { Write-Host 'No automatic AI update is offered. Windows AI can also deliver the model on demand.';return }
+    if ($Yes -or (Read-Host 'Install just the eligible AI updates shown above? [y/N]') -notin @('y','yes','ja','j')) { return }
+    $download=$session.CreateUpdateDownloader()
+    $download.Updates=$set
+    $got=$download.Download()
+    if ($got.ResultCode -ne 2) { throw "Windows AI download incomplete: $($got.ResultCode). Try Windows Update." }
+    $installer=$session.CreateUpdateInstaller()
+    $installer.Updates=$set
+    $done=$installer.Install()
+    if ($done.RebootRequired) { Write-Warning 'Windows requires a restart. Restart and run Verify.' }
+    if ($done.ResultCode -ne 2) { throw "AI component installation did not fully complete. Code $($done.ResultCode)." }
+}
+function Start-RepairPhase($Info) {
+    Save-WindowsAIState $Info
+    Repair-WindowsAI $Info
+    if ($Info.Build -ge 26100 -and !$Info.UpdatePaused -and !$Info.Restart -and !$Info.Managed -and
+        ($Info.Core -ne 'Ok' -or $Info.Workloads -like 'No matching*' -or $Info.Services['WSAIFabricSvc'] -in 'Disabled','Missing')) {
+        try { Request-AIUpdates } catch { Write-Warning "Windows Update scan: $($_.Exception.Message)" }
+    }
+    $after=Get-AIInventory
+    Write-Host "After repair: CoreAI $($after.Core)   /   Windows AI service $($after.Services['WSAIFabricSvc'])"
+    Write-Host "AI components: $($after.SettingsVisible)   /   $($after.Workloads)"
+    if ($after.Core -ne 'Ok' -or $after.Services['WSAIFabricSvc'] -eq 'Missing') {
+        Write-Warning 'If servicing files are missing, use Settings > System > Recovery > Fix problems using Windows Update. Retry Setup after the restart.'
+    }
+}
+function Get-WindowsModelState {
+    $script:apiState='Unknown: verification bridge is not registered'
+    if (!(Test-Registered)) { return }
+    $alias=Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\PhiSilicaRTXApp.exe'
+    $nonce=[guid]::NewGuid().ToString('N')
+    $job=Join-Path $workspace "$nonce-in.json"
+    $reply=Join-Path $workspace "$nonce-out.json"
+    try {
+        Set-Content -LiteralPath $job '{"Mode":"status","Prompt":""}' -Encoding utf8NoBOM
+        Invoke-LocalProcess $alias @('--model-request',$job,$reply) -Timeout 45
+        $data=Get-Content -LiteralPath $reply -Raw|ConvertFrom-Json
+        $script:apiState=($data|Where-Object Operation -eq 'GetReadyState' | Select-Object -Last 1).Status
+        if (!$script:apiState) { $script:apiState='Unknown: no state returned by Windows' }
+    } catch { $script:apiState='Unavailable: '+$_.Exception.Message }
+}
+function Show-WindowsSettings {
+    $info=Get-AIInventory
+    Show-WindowsAI $info
+    Get-WindowsModelState
+    Write-Host "Phi Silica readiness: $script:apiState"
+    Write-Host 'Ready = Windows reports the model available. Verify also checks whether it can generate.'
+    Write-Host '  1  AI components     2  Windows Update     3  For developers     4  Recovery'
+    Write-Host '  5  Installed apps    6  Preview channels   Enter  Back'
+    switch(Read-Host 'Choose'){
+        '1'{Start-Process 'ms-settings:aicomponents'}
+        '2'{Start-Process 'ms-settings:windowsupdate'}
+        '3'{Start-Process 'ms-settings:developers'}
+        '4'{Start-Process 'ms-settings:recovery'}
+        '5'{Start-Process 'ms-settings:appsfeatures'}
+        '6'{Start-ChannelHelper}
+    }
+}
+
+
+function Get-ActivationEvidence($Checks) {
+    $outcome=@($Checks | Where-Object Operation -eq 'generate') | Select-Object -Last 1
+    $initial=($Checks | Where-Object Operation -eq 'GetReadyState' | Select-Object -Last 1).Status
+    $prepared=($Checks | Where-Object Operation -eq 'EnsureReadyAsync' | Select-Object -Last 1).Status
+    $created=($Checks | Where-Object Operation -eq 'CreateAsync' | Select-Object -Last 1).Status
+    $script:apiState=if ($initial) { $initial } else { 'Unknown' }
+    if ($prepared) { $script:apiState+=" -> prepare: $prepared" }
+    if ($created -eq 'Ready') { $script:apiState+=' -> session opened' }
+    if ($created -eq 'Ready' -and $outcome.Status -in @('Complete','Completed','Success','Ready') -and $outcome.Text -match '\b7\b') {
+        return 'Phi Silica generated a verified response using the Windows API.'
+    }
+    if ($initial -match 'NotSupported|Unsupported') { throw "Windows AI returned $initial. Check Windows build, driver, supported hardware and model rollout." }
+    if ($initial -eq 'DisabledByPolicy') { throw 'Windows reports the feature disabled by policy.' }
+    $last=@($Checks | Where-Object { $_.Status -match '^0x|error|failed|unsupported|timeout|denied|blocked' }) | Select-Object -Last 1
+    if ($last) { throw "$($last.Operation): $($last.Status) $($last.Text)" }
+    if ($initial -eq 'NotReady' -and !$created) { throw "Phi Silica is not ready. Preparation: $prepared. Check AI components and Windows Update." }
+    if ($initial -eq 'Ready' -and !$created) { throw 'Windows reports Ready, but a model session could not be opened.' }
+    if ($outcome) { throw "Windows returned status $($outcome.Status). The generation check did not confirm the expected number." }
+    throw "No generation result. Windows AI state: $initial. Model preparation: $prepared."
+}
+function Get-AvailabilityRows($State) {
+    foreach ($row in @(
+        @('Phi Silica','Windows AI','Native Windows AI responded.'),
+        @('Phi-3 Mini','Ollama','The local Phi-3 Mini runtime responded.'),
+        @('Aion','Microsoft preview / WebGPU','Aion returned a test response.')
+    )) {
+        $name,$engine,$reason=$row
+        $ready='NOT TESTED'
+        $keys=if ($name -eq 'Aion') { @('Aion Preview','Aion WebGPU') }else{ @($name) }
+        $used=@($keys | Where-Object { $State.Contains($_) })
+        $working=@($used | Where-Object { $State[$_] -eq 'Passed' })
+        $failed=@($used | Where-Object { $State[$_] -like 'Failed*' })
+        $details=@(foreach($k in $used) { if ($State[$k] -ne 'Passed') { "$k - $($State[$k])" } })
+        if ($working.Count) {
+            $ready='YES'
+            if ($name -eq 'Aion') { $engine=$working -join ' + ' }
+            if ($details.Count) { $reason+=' '+($details -join ' / ') }
+        } elseif ($failed.Count) {
+            $ready='NO'
+            $reason=$details -join ' / '
+        } else { $reason=if ($details.Count) { $details -join ' / ' } else { 'Not selected for this run.' } }
+        [pscustomobject]@{Model=$name;Usable=$ready;Runtime=$engine;Evidence=$reason}
+    }
+}
+function Show-Availability($State,[string]$Kind='SETUP') {
+    Write-Host "`n$Kind   /   FINAL MODEL CHECK" -ForegroundColor Cyan
+    Write-Host 'Model            Usable here    Runtime' -ForegroundColor DarkCyan
+    foreach ($row in Get-AvailabilityRows $State) {
+        $color=switch($row.Usable){'YES'{'Green'} 'NO'{'Yellow'} default {'Gray'}}
+        Write-Host ('{0,-17}{1,-15}{2}' -f $row.Model,$row.Usable,$row.Runtime) -ForegroundColor $color
+        Write-Host "  $($row.Evidence)"
+        if ($row.Model -eq 'Phi Silica') { Write-Host "  Windows API: $script:apiState" }
+    }
+    if ($script:windowsAfter) {
+        Write-Host "AI settings page: $($script:windowsAfter.SettingsVisible)   /   CoreAI: $($script:windowsAfter.Core)   /   Restart pending: $($script:windowsAfter.Restart)"
+    }
+    if ($State.Contains('Media')) { Write-Host "Optional media: $($State['Media'])" }
+    $ok=@(Get-AvailabilityRows $State | Where-Object Usable -eq 'YES').Count
+    Write-Host "$ok/3 text families answered. Only Phi Silica uses the built-in Windows language model." -ForegroundColor Cyan
+    Write-Host 'NO means unavailable in this run. A failed download or missing runtime does not prove incompatible hardware.'
+}
+function Invoke-WindowsNativeProbe([switch]$Prepare) {
+    if (!(Test-Registered)) { throw 'The Windows AI test bridge is missing. Run Setup for Phi Silica first.' }
+    $alias=Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\PhiSilicaRTXApp.exe'
+    if (!(Test-Path -LiteralPath $alias)) { throw 'Enable the Phi Silica test alias under Settings > Apps > Advanced app settings.' }
+    $id=[guid]::NewGuid().ToString('N')
+    $job=Join-Path $workspace "$id-job.json"
+    $reply=Join-Path $workspace "$id-reply.json"
+    $mode=if ($Prepare){'prepare'}else{'generate'}
+    @{Mode=$mode;Prompt='Reply with the number 7 only.'}|ConvertTo-Json -Compress| Set-Content -LiteralPath $job -Encoding utf8NoBOM
+    $failure=$null
+    try { Invoke-LocalProcess $alias @('--model-request',$job,$reply) -Timeout $(if($Prepare){1140}else{320}) }
+    catch { $failure=$_.Exception.Message }
+    if (!(Test-Path -LiteralPath $reply)) { throw "Windows did not return a probe report. $failure" }
+    $data=Get-Content -LiteralPath $reply -Raw|ConvertFrom-Json
+    try { $evidence=Get-ActivationEvidence $data } catch {
+        if ($failure) { throw "$($_.Exception.Message) $failure" }
+        throw
+    }
+    if ($failure) { throw $failure }
+    Write-Host $evidence -ForegroundColor Green
+}
+function Test-LocalAI {
+    $summary=[ordered]@{}
+    $script:apiState='No Windows API result'
+    $script:windowsAfter=$null
+    try { $script:windowsAfter=Get-AIInventory } catch { Write-Warning $_.Exception.Message }
+    Invoke-JobStep 'Phi Silica' { Invoke-WindowsNativeProbe }
+    Invoke-JobStep 'Phi-3 Mini' {
+        if (!(Test-Ollama)) { throw 'Ollama is not responding on localhost. Start it or retry Phi-3 setup.' }
+        $localModels=(Invoke-RestMethod "$server/api/tags" -NoProxy -MaximumRedirection 0 -TimeoutSec 6).models.name
+        if ($model -notin @($localModels)) { throw "Missing $model. Run Setup with Phi3." }
+        Invoke-Text 'Respond with one word: hello.'
+    }
+    Invoke-JobStep 'Aion Preview' {
+        $exe=Join-Path $cache 'native-client/AionSmoke.exe'
+        if (!(Test-Path -LiteralPath $exe)) { throw 'Preview client not installed. Check the Aion preview terms in Setup.' }
+        $reply=Join-Path $workspace ([guid]::NewGuid().ToString('N')+'.json')
+        Invoke-LocalProcess $exe @($reply) -Timeout 260
+        $answer=Get-Content -Raw -LiteralPath $reply|ConvertFrom-Json
+        if (!$answer.passed -or $answer.answer -notmatch '\bParis\b') {throw "Aion Preview returned no verified answer. $($answer.detail)"}
+    }
+    Invoke-JobStep 'Aion WebGPU' {
+        $web=Join-Path $cache 'aion-webgpu'
+        $python=Join-Path $web 'venv/Scripts/python.exe'
+        if (!(Test-Path -LiteralPath $python)) {throw 'WebGPU runner is missing. Choose Aion in setup.'}
+        $reply=Join-Path $workspace ([guid]::NewGuid().ToString('N')+'.json')
+        Invoke-LocalProcess $python @('-I','-B','-X','utf8',"$workspace/tools/AionWebGpu.py","$web/model",$reply) -Timeout 240
+        $answer=Get-Content -Raw -LiteralPath $reply | ConvertFrom-Json
+        if (!$answer.passed -or !$answer.answer) { throw "Aion WebGPU failed: $($answer.detail)" }
+    }
+    Show-Availability $summary 'VERIFY'
+}
+
+
+function New-TextTestJob([string]$Engine,[string]$Question) {
+    $shell=[powershell]::Create()
+    $shell.AddScript({
+        param($Engine,$Question,$Config,$Functions)
+        $ErrorActionPreference='Stop'
+        foreach ($name in $Config.Keys) { Set-Variable -Name $name -Value $Config[$name] }
+        foreach ($name in $Functions.Keys) {
+            Set-Item -Path ("function:"+$name) -Value ([scriptblock]::Create($Functions[$name]))
+        }
+        $script:answerEngine=$null
+        $data=switch ($Engine) {
+            Windows { Use-Native 'generate' $Question }
+            Ollama {
+                if (!(Test-Ollama)) { throw 'Ollama is offline. Run setup for Phi-3 or start Ollama.' }
+                Invoke-Text $Question
+            }
+            Aion { Start-AionText $Question }
+            default { throw 'Select exactly one model.' }
+        }
+        $response=@($data | Where-Object { $_ -is [string] -and ![string]::IsNullOrWhiteSpace($_) }) | Select-Object -Last 1
+        if (!$response -or !$script:answerEngine) { throw 'Generation returned no attributable response.' }
+        [pscustomobject]@{Engine=$script:answerEngine;Text=$response}
+    }.ToString()) | Out-Null
+    $defs=@{}
+    foreach ($f in 'Use-Native','Test-Registered','Invoke-LocalProcess','Test-Ollama','Invoke-Text','Start-AionText') {
+        $defs[$f]=(Get-Command $f -CommandType Function).Definition
+    }
+    $settings=@{appName=$appName;server=$server;model=$model;cache=$cache;workspace=$workspace}
+    [void]$shell.AddArgument($Engine).AddArgument($Question).AddArgument($settings).AddArgument($defs)
+    try { [pscustomobject]@{Worker=$shell;Handle=$shell.BeginInvoke();Watch=[Diagnostics.Stopwatch]::StartNew()} }
+    catch { $shell.Dispose();throw }
+}
+function New-TestWindow([string]$Selected) {
+    Add-Type -AssemblyName PresentationFramework
+    [xml]$layout=@'
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="Windows AI Setup | Model test" Width="790" Height="602" MinWidth="675" MinHeight="525"
+    Background="#0D1721" Foreground="#EAF2F8" FontFamily="Segoe UI" WindowStartupLocation="CenterScreen">
+    <Window.Resources>
+        <Style TargetType="Button">
+            <Setter Property="Background" Value="#223447"/><Setter Property="Foreground" Value="#DEEBF8"/>
+            <Setter Property="FontSize" Value="14"/><Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Cursor" Value="Hand"/><Setter Property="Padding" Value="17,9"/>
+            <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+                <Border Background="{TemplateBinding Background}" CornerRadius="7" Padding="{TemplateBinding Padding}">
+                    <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                </Border>
+                <ControlTemplate.Triggers>
+                    <Trigger Property="IsMouseOver" Value="True"><Setter Property="Opacity" Value=".83"/></Trigger>
+                    <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".58"/></Trigger>
+                </ControlTemplate.Triggers>
+            </ControlTemplate></Setter.Value></Setter>
+        </Style>
+        <Style TargetType="TextBox">
+            <Setter Property="Padding" Value="12,10"/><Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="VerticalScrollBarVisibility" Value="Auto"/><Setter Property="AcceptsReturn" Value="True"/>
+            <Setter Property="Background" Value="#142535"/><Setter Property="Foreground" Value="#EFF8FF"/>
+            <Setter Property="BorderBrush" Value="#2C4558"/><Setter Property="FontSize" Value="16"/>
+            <Setter Property="CaretBrush" Value="#62E6C7"/><Setter Property="FontFamily" Value="Segoe UI"/>
+        </Style>
+    </Window.Resources>
+    <Grid Margin="28,22">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="39"/><RowDefinition Height="56"/><RowDefinition Height="34"/>
+            <RowDefinition Height="93"/><RowDefinition Height="61"/><RowDefinition Height="*"/><RowDefinition Height="34"/>
+        </Grid.RowDefinitions>
+        <TextBlock Text="Test a local model" FontSize="26" FontWeight="SemiBold"/>
+        <TextBlock Text="WINDOWS AI    /    VERIFICATION" HorizontalAlignment="Right" VerticalAlignment="Center" Foreground="#71DFCA" FontSize="12" FontWeight="Bold"/>
+        <UniformGrid Grid.Row="1" Rows="1" Columns="3" Margin="0,9,0,7">
+            <Button Name="Windows" Content="Phi Silica" Margin="0,0,6,0"/>
+            <Button Name="Ollama" Content="Phi-3 Mini" Margin="3,0,3,0"/>
+            <Button Name="Aion" Content="Aion" Margin="6,0,0,0"/>
+        </UniformGrid>
+        <TextBlock Name="Runtime" Grid.Row="2" FontSize="14" VerticalAlignment="Center" Foreground="#AFCBDE"/>
+        <TextBox Name="Question" Grid.Row="3" Text="What is 12 multiplied by 7? Reply with the number only."/>
+        <TextBlock Grid.Row="4" Text="Test response" VerticalAlignment="Center" FontWeight="SemiBold" FontSize="16"/>
+        <StackPanel Grid.Row="4" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+            <Button Name="Clear" Content="Clear" Margin="0,0,9,0"/>
+            <Button Name="Run" Content="Run test" Background="#6FE2C5" Foreground="#052626" MinWidth="118"/>
+        </StackPanel>
+        <TextBox Grid.Row="5" Name="Answer" IsReadOnly="True"/>
+        <TextBlock Grid.Row="6" Name="State" Text="Ready for a local test. No setup or downloads are started here." Foreground="#AFCBDE" VerticalAlignment="Bottom" FontSize="13" TextTrimming="CharacterEllipsis"/>
+    </Grid>
+</Window>
+'@
+    $reader=[Xml.XmlNodeReader]::new($layout)
+    try { $window=[Windows.Markup.XamlReader]::Load($reader) } finally { $reader.Close() }
+    $controls=@{}
+    foreach ($key in 'Windows','Ollama','Aion','Runtime','Question','Run','Answer','Clear','State') { $controls[$key]=$window.FindName($key) }
+    $state=@{Engine=$null;Job=$null;Closing=$false}
+    $backends=@{Windows='Phi Silica   /   Windows AI API';Ollama="Phi-3 Mini   /   Ollama   /   $model";Aion='Aion   /   Microsoft preview or ONNX WebGPU'}
+    $choose={
+        param($Which)
+        $state.Engine=$Which
+        foreach ($name in $backends.Keys) {
+            $controls[$name].Background=if ($Which -eq $name) {'#6FE2C5'}else{'#223447'}
+            $controls[$name].Foreground=if ($Which -eq $name) {'#052626'}else{'#DEEBF8'}
+        }
+        $controls.Runtime.Text=$backends[$Which]
+        $controls.Answer.Clear()
+        $controls.State.Text='Ready for a local test. No setup or downloads are started here.'
+    }.GetNewClosure()
+    foreach ($key in $backends.Keys) { $controls[$key].Add_Click({param($sender,$eventArgs) & $choose $sender.Name}.GetNewClosure()) }
+    & $choose $(if ($Selected -eq 'Auto'){'Windows'}else{$Selected})
+    $timer=[Windows.Threading.DispatcherTimer]::new()
+    $timer.Interval=[TimeSpan]::FromMilliseconds(180)
+    $runner=${function:New-TextTestJob}
+    $launch={
+        if ($state.Job) { return }
+        if ([string]::IsNullOrWhiteSpace($controls.Question.Text)) { $controls.State.Text='Enter a prompt.';return }
+        $controls.Answer.Clear()
+        try {
+            $state.Job=& $runner $state.Engine $controls.Question.Text
+            foreach ($x in 'Run','Clear','Ollama','Aion','Windows','Question') { $controls[$x].IsEnabled=$false }
+            $controls.State.Text='Waiting for the selected runtime...'
+            $timer.Start()
+        } catch { $controls.Answer.Text=$_.Exception.Message;$controls.State.Text='Test failed. Run Setup for this model.' }
+    }.GetNewClosure()
+    $controls.Run.Add_Click($launch)
+    $controls.Clear.Add_Click({$controls.Question.Clear();$controls.Answer.Clear();$controls.State.Text='Ready';$null=$controls.Question.Focus()}.GetNewClosure())
+    $timer.Add_Tick({
+        $running=$state.Job
+        if (!$running) { return }
+        $elapsed=$running.Watch.Elapsed.TotalSeconds
+        if (!$running.Handle.IsCompleted) {
+            $controls.State.Text=('Waiting for {0}   /   {1:N0} s' -f $state.Engine,$elapsed)
+            return
+        }
+        $timer.Stop()
+        try {
+            $result=$running.Worker.EndInvoke($running.Handle) | Select-Object -Last 1
+            if (!$result.Text) { throw 'No response.' }
+            $controls.Answer.Text=$result.Text
+            $controls.State.Text=('{0}   /   Answer received in {1:N1} s' -f $result.Engine,$elapsed)
+        } catch {
+            $controls.State.Text='Test failed. Run Setup for this model.'
+            $controls.Answer.Text=$_.Exception.GetBaseException().Message
+        } finally {
+            $running.Worker.Dispose();$state.Job=$null
+            foreach ($x in 'Run','Clear','Ollama','Aion','Windows','Question') { $controls[$x].IsEnabled=$true }
+            if ($state.Closing) { $window.Close() }
+        }
+    }.GetNewClosure())
+    $window.Add_Closing({
+        param($sender,$eventArgs)
+        if ($state.Job) { $eventArgs.Cancel=$true;$state.Closing=$true;$controls.State.Text='Closing after this local request finishes.' }
+    }.GetNewClosure())
+    $window
+}
+function Open-TestWindow {
+    if ([Threading.Thread]::CurrentThread.GetApartmentState() -ne 'STA') { throw 'Launch PowerShell with -STA for the optional test window.' }
+    $window=New-TestWindow $Backend
+    [void]$window.ShowDialog()
+}
+
+
+function Confirm-AionSetup {
+    Write-Host 'Aion preview | Limited to Windows app development and testing. Review the Microsoft terms before continuing.' -ForegroundColor Yellow
+    Write-Host 'EULA: https://github.com/microsoft/Aion-Instruct-Preview-Sample/blob/main/docs/Aion-Instruct-Preview-Pre-Release-EULA.docx'
+    Write-Host 'ONNX alternative: https://huggingface.co/microsoft/Aion-1.0-Instruct-2.3B-ONNX-WebGPU'
+    if ($AcceptAionLicense) {
+        Approve 'Continue with the selected components including the Aion preview?'
+        return $true
+    }
+    if ($Yes) { Write-Host 'Unattended preview requires -AcceptAionLicense. Using WebGPU instead.'; return $false }
+    Write-Host 'Y or Enter = accept the Microsoft Aion preview license and start setup.'
+    Write-Host 'S = skip the preview and use WebGPU for Aion. N = cancel the whole setup.'
+    $choice=Read-Host 'Confirm setup and accept the preview license? [Y/s/n]'
+    if ($choice -in @('','y','yes','ja','j')) { return $true }
+    if ($choice -in @('s','skip')) { return $false }
+    throw 'Setup cancelled before installation.'
+}
 function Start-Setup {
     if (!(Test-Path -LiteralPath $cache)) { [void][IO.Directory]::CreateDirectory($cache) }
+    $script:apiState='Not tested'
+    $script:windowsAfter=$null
     $free=[IO.DriveInfo]::new([IO.Path]::GetPathRoot($cache)).AvailableFreeSpace
     Write-Host ("Local free space: {0:N1} GiB" -f ($free/1GB))
     if ($free -lt 1GB) { throw 'Less than 1 GiB available. Free some disk space before setup.' }
     $summary=[ordered]@{}
     if ([Environment]::OSVersion.Version.Build -lt 26100) {
-        Write-Host 'Windows AI client requires Windows 11 build 26100+. Recommended: stable Windows Update. Other models can still be attempted.'
+        Write-Host 'Windows AI verification requires Windows 11 build 26100+. Recommended: stable Windows Update. Other models can still be attempted.'
     }
     Show-Plan
     Write-Host "Selected: $($Models -join ', '). Downloads may require several GB per model."
     Write-Host 'Selected features can install software via winget, NuGet and PyPI, download weights, register an app for your account and start a local model service. Review third-party terms before accepting.'
-    Approve 'Continue with the selected components?'
+    Write-Host 'STEP 1/3    Inspect Windows and review required changes' -ForegroundColor Cyan
+    $inspection=$null
     if ('PhiSilica' -in $Models) {
+        try {
+            $inspection=Get-AIInventory
+            Show-WindowsAI $inspection
+            Get-WindowsModelState
+            Write-Host "Before setup: $script:apiState"
+        } catch { Write-Warning "Inventory incomplete: $($_.Exception.Message)" }
+        Write-Host 'Windows will be asked to prepare Phi Silica if available. This can download several GB. Setup may restore the current user CoreAI registration and start the AI service.'
+    }
+    $script:acceptedPreview=$false
+    if ('Aion' -in $Models) {
+        $script:acceptedPreview=Confirm-AionSetup
+    } else { Approve 'Continue with the selected components?' }
+    Write-Host 'STEP 2/3    Restore components and prepare selected runtimes' -ForegroundColor Cyan
+    if ('PhiSilica' -in $Models) {
+        if ($inspection) {
+            try { Start-RepairPhase $inspection }
+            catch { Write-Warning "Windows configuration step: $($_.Exception.Message)" }
+        }
         Invoke-JobStep 'Phi Silica' { Setup-Native }
+        try { $script:windowsAfter=Get-AIInventory } catch { Write-Warning 'Windows status refresh was unavailable.' }
     }
     if ('Phi3' -in $Models) {
         Invoke-JobStep 'Phi-3 Mini' { Enable-LocalText; Invoke-Text 'Respond with one word: hello.' }
     }
     if ('Aion' -in $Models) {
-        Write-Host 'Aion preview terms: https://github.com/microsoft/Aion-Instruct-Preview-Sample/releases/tag/v1.1.0.2'
-        Write-Host 'ONNX alternative: https://huggingface.co/microsoft/Aion-1.0-Instruct-2.3B-ONNX-WebGPU'
-        $script:acceptedPreview=$AcceptAionLicense -or (!$Yes -and (Read-Host 'Type ACCEPT to accept the Aion preview terms, or Enter to skip the preview') -ceq 'ACCEPT')
         if ($script:acceptedPreview) {
             Invoke-JobStep 'Aion Preview' { Invoke-Aion 1 }
         } else { $summary['Aion Preview']='Skipped: terms not accepted' }
@@ -1503,11 +2058,11 @@ function Start-Setup {
     if ('Media' -in $Models) {
         Invoke-JobStep 'Media' { Install-Media }
     }
-    Write-Host 'SETUP RESULTS' -ForegroundColor Cyan
-    $summary.GetEnumerator() | Format-Table Name,Value -Wrap | Out-Host
+    Write-Host 'STEP 3/3    Check the setup outcome' -ForegroundColor DarkCyan
     if ($summary['Phi Silica'] -like 'Failed*') {
         $build=[Environment]::OSVersion.Version.Build
-        Write-Host "Recommended channel: $(Get-ChannelAdvice $build)" -ForegroundColor Cyan
+        Write-Host 'GPU preview: check Developer Mode, the manufacturer driver and Windows build 26300.8553+ on Experimental. See menu 8 for requirements.'
+    Write-Host "Recommended channel: $(Get-ChannelAdvice $build)" -ForegroundColor Cyan
         if ($build -lt 26100) {
             Write-Host 'Install the stable Windows 11 feature update first. You can continue with the local alternatives.'
             if (!$Yes -and (Read-Host 'Open Windows Update now? [y/N]') -eq 'y') { Start-Process 'ms-settings:windowsupdate' }
@@ -1515,15 +2070,16 @@ function Start-Setup {
             Write-Host 'Check Windows AI component availability, GPU drivers, free disk space and registration permissions. Restart after pending updates.'
         }
     }
-    if ($summary.Values -notcontains 'Passed') { throw 'No selected component passed. See the messages above.' }
-    if ($summary.Values -like 'Failed*') { Write-Warning 'Partial setup. Retry the affected component after checking its error.' }
+    Show-Availability $summary
 }
-
 
 function Start-Assistant {
     switch ($Action) {
         Plan { Show-Plan; return }
-        Check { Show-Checks; return }
+        Check { Show-Checks; Show-WindowsSettings -ReportOnly; return }
+        Settings { Show-WindowsSettings;return }
+        Verify { Test-LocalAI;return }
+        Test { Open-TestWindow;return }
         Upgrade {
             Show-Plan
             Write-Host 'Install available stable feature updates first, restart if requested, then retry Setup.'
@@ -1534,7 +2090,7 @@ function Start-Assistant {
         Apps { Start-Process 'ms-settings:appsfeatures' }
         Setup { Start-Setup }
         Full { $script:Models=@('PhiSilica','Phi3','Aion','Media');Start-Setup }
-        Open { Open-Native }
+        Open { if ($Backend -in 'Aion','Ollama') { Open-TestWindow } else { Open-Native } }
         Ask {
             if (!$Prompt) { $Prompt=Read-Host 'Question' }
             if ($Backend -eq 'Windows') { Use-Native 'generate' $Prompt;return }
@@ -1563,17 +2119,19 @@ function Start-Assistant {
 }
 function Start-Menu {
     do {
-        Write-Host 'PHI SILICA RTX APP   /   LOCAL AI' -ForegroundColor Cyan
-        Write-Host '  Enter  Auto setup: Phi Silica + Phi-3 + Aion'
-        Write-Host '  1  Check device               2  All models and media'
-        Write-Host '  3  Select components          4  Ask a question'
-        Write-Host '  5  Open Phi Silica            6  Speech and images'
-        Write-Host '  7  Windows Update             8  Optional preview channels'
-        Write-Host '  9  Local OCR                  Q  Quit'
+        Write-Host 'WINDOWS AI SETUP   /   DETECT  +  REPAIR  +  VERIFY' -ForegroundColor Cyan
+        Write-Host '  Enter  Restore Windows AI and set up all three models' -ForegroundColor Green
+        Write-Host '  1   Check Windows settings and components'
+        Write-Host '  2   All models and media        3   Select components'
+        Write-Host '  4   Test all three models       5   Model test window'
+        Write-Host '  6   Speech and images           7   Windows Update'
+        Write-Host '  8   Preview channels            9   Windows OCR'
+        Write-Host '  S   Windows AI settings         Q   Quit'
         $pick=Read-Host 'Choose'
         if ($pick -eq 'q') { return }
+        if ($pick -eq 's') { try { Show-WindowsSettings } catch { Write-Warning $_.Exception.Message };continue }
         if ($pick -notmatch '^[1-9]?$') { continue }
-        $Action=@('Setup','Check','Full','Setup','Ask','Open','Media','Upgrade','Channels','OCR')[[int]$pick]
+        $Action=@('Setup','Check','Full','Setup','Verify','Test','Media','Upgrade','Channels','OCR')[[int]$pick]
         $Models=@('PhiSilica','Phi3','Aion')
         $Backend='Auto'
         if ($pick -eq '3') {
@@ -1581,13 +2139,21 @@ function Start-Menu {
             if ($typed -notmatch '^[1-4](\s*,\s*[1-4])*$') { continue }
             $Models=@($typed.Split(',')|ForEach-Object { @('PhiSilica','Phi3','Aion','Media')[[int]$_-1] }|Select-Object -Unique)
         }
-        if ($pick -eq '4') {
-            $n=Read-Host 'Enter for automatic, 1 Windows, 2 Phi-3, 3 Aion WebGPU'
+        if ($pick -eq '5') {
+            $n=Read-Host 'Select a test: 1 Phi Silica (default), 2 Phi-3 Mini, 3 Aion'
             if ($n -notmatch '^[123]?$') { continue }
             $Backend=@('Auto','Windows','Ollama','Aion')[[int]$n]
         }
         try { Start-Assistant } catch { Write-Host $_.Exception.Message -ForegroundColor Yellow }
     } while ($true)
+}
+if ($Action -eq 'MachineRepair') {
+    if ($PSVersionTable.PSVersion.Major -lt 7) { throw 'Use the PowerShell 7 setup menu.' }
+    $inventory=Get-AIInventory
+    Show-WindowsAI $inventory
+    Repair-WindowsAI $inventory -MachineOnly
+    Show-WindowsAI (Get-AIInventory)
+    return
 }
 if ($Action -eq 'Plan') { Show-Plan;return }
 if ($Action -eq 'Check' -and $PSVersionTable.PSVersion.Major -lt 7) { Show-Plan; Write-Host 'For a full read-only check, use PowerShell 7.';return }
@@ -1614,7 +2180,7 @@ if ($PSVersionTable.PSVersion -lt [version]'7.2') {
     return
 }
 if ($Components) { $Models=$Components.Split(',');if ($Models | Where-Object {$_ -notin @('PhiSilica','Phi3','Aion','Media')}){throw 'Invalid component selection.'} }
-if ($Action -eq 'Check') { Show-Checks;return }
+
 if (!$IsWindows -or [Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'X64') { throw 'This build targets 64-bit Windows on Intel or AMD.' }
 $workspace=Join-Path $root ([guid]::NewGuid().ToString('N'))
 $script:acceptedPreview=$false
