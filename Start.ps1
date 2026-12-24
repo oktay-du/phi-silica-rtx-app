@@ -1,0 +1,1716 @@
+﻿#Requires -Version 5.1
+# Phi Silica RTX App 1.0.0 | PolyForm Noncommercial 1.0.0
+[CmdletBinding()]
+param(
+ [ValidateSet('Menu','Check','Setup','Full','Ask','Open','Media','Plan','Upgrade','Channels','OCR','Apps')][string]$Action='Menu',
+ [ValidateSet('Auto','Windows','Ollama','Aion')][string]$Backend='Auto',
+ [ValidateSet('PhiSilica','Phi3','Aion','Media')][string[]]$Models=@('PhiSilica','Phi3','Aion'),
+ [switch]$AcceptAionLicense,
+ [string]$Prompt,
+ [string]$InputFile, [string]$OutputFile, [string]$Mask,
+ [ValidateSet('speech','cutout','scale','erase')][string]$Tool,
+ [ValidateSet('en','de','fr','it','tr','es')][string]$Language='en',
+ [string]$Components,
+ [switch]$Yes
+)
+$ErrorActionPreference='Stop'
+$root=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'PhiSilicaRTXApp'
+$server='http://127.0.0.1:11434'
+$model='phi3:mini'
+$appName='LocalAI.PhiSilicaRTXApp'
+$cache=Join-Path $root 'package-cache'
+function Approve([string]$message) {
+    if (!$Yes -and (Read-Host "$message [Y/n]") -notin @('','yes','y','ja','j')) { throw 'Cancelled.' }
+}
+function Find-Executable([string[]]$Names) {
+    foreach ($n in $Names) {
+        $resolved=Get-Command $n -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($resolved) { return $resolved.Source }
+    }
+}
+function Invoke-LocalProcess([string]$File, [string[]]$Arguments, [int]$Timeout=240) {
+    $psi=[Diagnostics.ProcessStartInfo]::new($File)
+    $psi.UseShellExecute=$false
+    foreach($arg in $Arguments){[void]$psi.ArgumentList.Add($arg)}
+    if (!(Test-Path -LiteralPath $File -PathType Leaf)) { throw 'Missing executable for this step.' }
+    $child=[Diagnostics.Process]::Start($psi)
+    try {
+        if (!$child.WaitForExit($Timeout*1000)) {
+            $child.Kill($true)
+            throw "$(Split-Path -Leaf $File) timed out after $Timeout s."
+        }
+        if ($child.ExitCode) { throw "$(Split-Path -Leaf $File) failed with code $($child.ExitCode)." }
+    } finally { $child.Dispose() }
+}
+function Install-WingetPackage([string]$Id) {
+    $winget=Find-Executable @('winget.exe')
+    if (!$winget) {
+        Write-Host 'Repairing Windows Package Manager using the Microsoft WinGet client...'
+        Install-Module -Name Microsoft.WinGet.Client -Repository PSGallery -Scope CurrentUser -ErrorAction Stop
+        Import-Module Microsoft.WinGet.Client -ErrorAction Stop
+        Repair-WinGetPackageManager -ErrorAction Stop
+        $winget=Find-Executable @('winget.exe',"$env:LOCALAPPDATA/Microsoft/WindowsApps/winget.exe")
+        if (!$winget) { throw 'Windows did not make App Installer available. Retry after Windows Update.' }
+    }
+    Write-Host "Installing $Id via winget..." -ForegroundColor Cyan
+    Invoke-LocalProcess $winget @('install','--id',$Id,'--exact','--source','winget','--architecture','x64','--accept-package-agreements','--accept-source-agreements','--disable-interactivity') -Timeout 1200
+    $env:Path=[Environment]::GetEnvironmentVariable('Path','Machine')+';'+[Environment]::GetEnvironmentVariable('Path','User')
+}
+function Show-Status($Kind,$Message,$Color) { Write-Host "$Kind  $Message" -ForegroundColor $Color }
+function Find-Ollama { Find-Executable @("$env:LOCALAPPDATA\Programs\Ollama\ollama.exe","$env:ProgramFiles\Ollama\ollama.exe",'ollama.exe') }
+function Test-Ollama {
+    try { return [bool](Invoke-RestMethod -MaximumRedirection 0 "$server/api/version" -TimeoutSec 3 -NoProxy).version }
+    catch { return $false }
+}
+function Enable-LocalText {
+    if (!(Test-Ollama)) {
+        $bin=Find-Ollama
+        if (!$bin) { Install-WingetPackage 'Ollama.Ollama'; $bin=Find-Ollama }
+        if (!(Test-Ollama)) {
+            if (!$bin) { throw 'The Ollama program is missing after setup.' }
+            $old=$env:OLLAMA_HOST
+            try {
+                $env:OLLAMA_HOST=$server
+                Start-Process -FilePath $bin -ArgumentList 'serve' -WindowStyle Hidden | Out-Null
+            } finally { $env:OLLAMA_HOST=$old }
+            for($i=0;$i -lt 30 -and !(Test-Ollama);$i++){ Start-Sleep -Seconds 1 }
+            if (!(Test-Ollama)) { throw 'The local Ollama server did not start.' }
+        }
+    }
+    $tags=Invoke-RestMethod -MaximumRedirection 0 "$server/api/tags" -NoProxy -TimeoutSec 10
+    if ($model -notin @($tags.models.name)) {
+        Write-Host "Downloading $model via the local Ollama service..."
+        $body=@{name=$model;stream=$false}|ConvertTo-Json -Compress
+        $result=Invoke-RestMethod -MaximumRedirection 0 "$server/api/pull" -NoProxy -Method Post -Body $body -ContentType 'application/json' -TimeoutSec 1800
+        if ($result.status -ne 'success') { throw 'The model download did not complete.' }
+    }
+}
+function Invoke-Text([string]$Question) {
+    if ([string]::IsNullOrWhiteSpace($Question)) { throw 'Enter a question.' }
+    $body=@{model=$model;prompt=$Question;stream=$false;keep_alive=0;options=@{num_predict=256}}|ConvertTo-Json -Compress
+    $reply=Invoke-RestMethod -MaximumRedirection 0 "$server/api/generate" -Method Post -NoProxy -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($body)) -TimeoutSec 240
+    if (!$reply.done -or [string]::IsNullOrWhiteSpace($reply.response)) { throw 'The local model returned an empty or incomplete response.' }
+    Write-Host "Ollama / $model" -ForegroundColor Green
+    $reply.response.Trim()
+}
+function Test-Registered {
+    if (!(Get-Command Get-AppxPackage -ErrorAction SilentlyContinue)) { return $false }
+    return [bool](Get-AppxPackage -Name $appName -ErrorAction Stop | Where-Object Publisher -eq 'CN=LocalAI' | Select-Object -First 1)
+}
+function Open-Native {
+    if (!(Test-Registered)) { throw 'The Windows client is not registered. Run Setup.' }
+    $registered=Get-AppxPackage -Name $appName | Where-Object Publisher -eq 'CN=LocalAI' | Select-Object -First 1
+    Start-Process "$env:SystemRoot/explorer.exe" -ArgumentList ("shell:AppsFolder\"+$registered.PackageFamilyName+"!Silica")
+}
+function Setup-Native {
+    if ([Environment]::OSVersion.Version.Build -lt 26100) { throw 'Upgrade to stable Windows 11 24H2 or later for this package.' }
+
+    if (!(Test-Registered)) {
+        if (!(Get-Command Add-AppxPackage -ErrorAction SilentlyContinue)) { throw 'Windows app registration is unavailable. Try Windows Update on the stable channel.' }
+        $dotnet=Find-Executable @("$env:ProgramFiles\dotnet\dotnet.exe",'dotnet.exe')
+        if (!$dotnet -or !(& $dotnet --list-sdks | Where-Object { $_ -match '^10\.' })) {
+            Install-WingetPackage 'Microsoft.DotNet.SDK.10'
+            $dotnet=Find-Executable @("$env:ProgramFiles\dotnet\dotnet.exe",'dotnet.exe')
+        }
+        if (!$dotnet) { throw '.NET 10 SDK not found after setup.' }
+        $project=Join-Path $workspace 'src/PhiRTX.csproj'
+        $out=Join-Path $root ("native-"+[guid]::NewGuid().ToString('N'))
+        Invoke-LocalProcess $dotnet @('publish',$project,'--configfile',"$workspace/src/NuGet.Config",'-c','Release','-r','win-x64','--nologo','-o',$out) -Timeout 900
+        Copy-Item -LiteralPath "$workspace/src/AppxManifest.xml","$workspace/src/Silica.png" -Destination $out
+        Add-AppxPackage -Register "$out/AppxManifest.xml" -ErrorAction Stop
+    }
+    if (!(Test-Registered)) { throw 'Registration was not verified.' }
+    $alias=Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\PhiSilicaRTXApp.exe'
+    if (!(Test-Path -LiteralPath $alias)) { throw 'Windows did not provide the app execution alias.' }
+    $registered=Get-AppxPackage -Name $appName | Where-Object Publisher -eq 'CN=LocalAI' | Select-Object -First 1
+    if (!$registered -or !(Test-Path -LiteralPath (Join-Path $registered.InstallLocation 'PhiRTX.exe'))) { throw 'Missing native executable after registration.' }
+    $job=Join-Path $workspace 'probe.json'
+    $reply=Join-Path $workspace 'reply.json'
+    Set-Content -LiteralPath $job -Value '{"Mode":"prepare","Prompt":"Reply with the number 7 only."}' -Encoding utf8NoBOM
+    Invoke-LocalProcess $alias @('--model-request',$job,$reply) -Timeout 1080
+    $checks=Get-Content -Raw -LiteralPath $reply | ConvertFrom-Json
+    if (!($checks | Where-Object { $_.Operation -eq 'generate' -and $_.Text -match '\b7\b' })) { throw 'The Windows model did not confirm the sample response.' }
+    Write-Host 'Phi Silica answered the test prompt.' -ForegroundColor Green
+}
+
+
+function Get-ChannelAdvice([int]$Build, [bool]$PreviewRequired=$false) {
+    if ($Build -lt 26100) { return 'Stable Windows 11 via Windows Update' }
+    if ($PreviewRequired) { return 'Release Preview first. Use Beta only if the feature is explicitly listed for Beta.' }
+    return 'Stable Windows Update. A channel change will not add missing hardware.'
+}
+function Show-Plan {
+    $build=[Environment]::OSVersion.Version.Build
+    Write-Host "PHI SILICA RTX APP   /   Windows build $build" -ForegroundColor Cyan
+    Write-Host "Recommended: $(Get-ChannelAdvice $build)"
+    Write-Host 'Windows Phi Silica    Windows 11 24H2+ / Windows AI API / actual generation probe'
+    Write-Host 'Phi-3 Mini           Ollama / local GPU or CPU / independent text generation'
+    Write-Host 'Aion                 Microsoft preview first, then ONNX WebGPU if needed'
+    Write-Host 'Media                Speech, image cutout, upscaling and masked erasing'
+}
+function Show-Checks {
+    Write-Host 'Native Windows AI, Phi-3 and Aion are evaluated separately.'
+    Write-Host 'Read-only check. Package presence alone does not confirm usable inference.'
+    Write-Host ('Windows build '+[Environment]::OSVersion.Version.Build)
+    if ($IsWindows) {
+        Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue | Select-Object @{n='Installed RAM (GiB)';e={[Math]::Round($_.TotalPhysicalMemory/1GB,1)}}
+        $accelerator=Get-PnpDevice -Class ComputeAccelerator -PresentOnly -ErrorAction SilentlyContinue
+        Write-Host ('Compute accelerator entries: '+@($accelerator).Count+'. Detection is advisory.')
+    }
+    Show-Plan
+    if (!$IsWindows) { return }
+    Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Select-Object Name,DriverVersion
+    foreach($pkg in 'Microsoft.WindowsAppRuntime*','Microsoft.Aion*','Microsoft.WindowsWorkload*','MicrosoftWindows.Client.AIX') {
+        Get-AppxPackage -Name $pkg -ErrorAction SilentlyContinue | Select-Object Name,Version,Status
+    }
+    foreach ($toolName in 'winget.exe','pwsh.exe','dotnet.exe','ollama.exe','ffmpeg.exe') {
+        Write-Host "$toolName : $(if(Find-Executable @($toolName)){'available'}else{'not detected'})"
+    }
+    Write-Host ("Phi Silica app registered: " + (Test-Registered))
+    if (Test-Ollama) {
+        $names=(Invoke-RestMethod -MaximumRedirection 0 "$server/api/tags" -NoProxy -TimeoutSec 5).models.name
+        Write-Host "Phi-3 Mini available: $($model -in $names)"
+    }
+}
+function Start-ChannelHelper {
+    Write-Host 'Recommendation: Stay on Stable when the current build has the API.' -ForegroundColor Cyan
+    Write-Host 'For a documented preview-only feature, choose Release Preview first. Use Beta only if Microsoft lists the feature for that channel.'
+    Write-Host 'A preview cannot add physical hardware. Some features depend on rollout, drivers, region and edition.'
+    Write-Host 'Switching channels may change diagnostic settings and can require a clean installation to return. Review the release notes and back up your data.'
+    Write-Host '1  Open Windows Insider settings   2  View OfflineInsiderEnroll on GitHub   Enter  Back'
+    switch(Read-Host 'Choose'){
+        '1' { Start-Process 'ms-settings:windowsinsider' }
+        '2' { Start-Process 'https://github.com/abbodi1406/offlineinsiderenroll' }
+    }
+}
+function Use-Native([string]$Mode,[string]$Text) {
+    if (!(Test-Registered)) { throw 'The Windows app is not registered. Run Setup.' }
+    $alias=Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\PhiSilicaRTXApp.exe'
+    $id=[guid]::NewGuid().ToString('N')
+    $job=Join-Path $workspace "$id-in.json"
+    $reply=Join-Path $workspace "$id-out.json"
+    Set-Content -LiteralPath $job -Value (@{Mode=$Mode;Prompt=$Text}|ConvertTo-Json -Compress) -Encoding utf8NoBOM
+    Invoke-LocalProcess $alias @('--model-request',$job,$reply) -Timeout 320
+    $checks=Get-Content -Raw -LiteralPath $reply | ConvertFrom-Json
+    $result=$checks | Where-Object Operation -eq $Mode | Select-Object -Last 1
+    if (!($result.Text) -or $result.Status -notin @('Complete','Completed','Success','Ready')) { throw 'Windows AI returned no complete result.' }
+    Write-Host "Windows AI / $Mode" -ForegroundColor Green
+    $result.Text
+}
+function Start-AionText([string]$Text) {
+    if ([string]::IsNullOrWhiteSpace($Text)) { throw 'Enter a question.' }
+    $nativeClient=Join-Path $cache 'native-client'
+    $nativeExe=Join-Path $nativeClient 'AionSmoke.exe'
+    if (Test-Path -LiteralPath $nativeExe) {
+        try {
+            $inputPath=Join-Path $workspace 'aion-request.txt'
+            $answerPath=Join-Path $workspace 'aion-reply.json'
+            Set-Content -LiteralPath $inputPath -Value $Text -Encoding utf8NoBOM
+            Invoke-LocalProcess $nativeExe @($answerPath,$inputPath) -Timeout 260
+            $reply=Get-Content -Raw -LiteralPath $answerPath | ConvertFrom-Json
+            if (!$reply.passed -or !$reply.answer) { throw 'Aion native returned no answer.' }
+            Write-Host 'Aion / Microsoft preview' -ForegroundColor Green
+            $reply.answer
+            return
+        } catch { Write-Warning $_.Exception.Message }
+    }
+    $web=Join-Path $cache 'aion-webgpu'
+    $exe=Join-Path $web 'venv/Scripts/python.exe'
+    if (!(Test-Path -LiteralPath $exe)) { throw 'Run Full or choose Aion to install WebGPU.' }
+    if ([string]::IsNullOrWhiteSpace($Text)) { throw 'Enter a question.' }
+    $req=Join-Path $workspace 'question.txt'
+    $result=Join-Path $workspace 'answer.json'
+    Set-Content -LiteralPath $req $Text -Encoding utf8NoBOM
+    Invoke-LocalProcess $exe @('-I','-B','-X','utf8',"$workspace/tools/AionWebGpu.py","$web/model",$result,$req) -Timeout 240
+    $reply=Get-Content -LiteralPath $result -Raw | ConvertFrom-Json
+    if (!$reply.passed -or !$reply.answer) { throw 'Aion did not return an answer.' }
+    Write-Host 'Aion / WebGPU' -ForegroundColor Green
+    $reply.answer
+}
+function Invoke-JobStep([string]$Name,[scriptblock]$Work) {
+    Write-Host "Testing $Name..." -ForegroundColor Cyan
+    try {
+        & $Work | Out-Host
+        $summary[$Name]='Passed'
+    } catch {
+        $summary[$Name]='Failed: '+$_.Exception.Message
+        Write-Host "$Name failed: $($_.Exception.Message)" -ForegroundColor Yellow
+    }
+}
+
+
+function Expand-Sources([string]$Destination) {
+    $payload = @{
+        'Media.ps1' = @'
+#Requires -Version 7.2
+[CmdletBinding()]
+param(
+    [ValidateSet('speech','cutout','scale','erase')][string]$Action,
+    [string]$InputFile, [string]$Mask, [string]$OutputFile,
+    [ValidateSet('en','de','fr','es','it','tr')][string]$Language='en'
+)
+$ErrorActionPreference='Stop'
+$cache=$env:PHI_SILICA_APP_CACHE
+. "$PSScriptRoot/tools/Install-Media.ps1"
+$models=Get-MediaRoot
+$exe=Join-Path $models 'env/Scripts/python.exe'
+if (!(Test-Path -LiteralPath $exe)) { throw 'Run Setup with media enabled first.' }
+function Select-LocalFile([string]$Path,[string]$Title) {
+    if (!$Path) {
+        Add-Type -AssemblyName System.Windows.Forms
+        $dialog=[System.Windows.Forms.OpenFileDialog]::new()
+        try {
+            $dialog.Title=$Title
+            if ($dialog.ShowDialog() -ne 'OK') { return }
+            $Path=$dialog.FileName
+        } finally { $dialog.Dispose() }
+    }
+    $item=Get-Item -LiteralPath $Path
+    if ($item -isnot [IO.FileInfo] -or $item.FullName -notmatch '^[a-zA-Z]:' -or
+        [IO.DriveInfo]::new($item.Directory.Root.FullName).DriveType -eq 'Network') { throw 'Choose a local file.' }
+    return $item.FullName
+}
+if (!$Action) {
+    Write-Host '  Local GPU tools' -ForegroundColor Cyan
+    Write-Host '  1  Transcribe audio or video        2  Remove background'
+    Write-Host '  3  Enlarge image 2x                 4  Erase a masked object'
+    $n=Read-Host '  Choose 1-4 or press Enter to exit'
+    if ($n -notmatch '^[1-4]$') { return }
+    $Action=@('speech','cutout','scale','erase')[[int]$n-1]
+    if ($Action -eq 'speech') {
+        $choice=Read-Host '  Spoken language (en, de, fr, es, it, tr). Default is en'
+        if ($choice) { $Language=$choice }
+    }
+}
+$src=Select-LocalFile $InputFile 'Select input'
+if (!$src) { return }
+$ext=if ($Action -eq 'speech') { '.txt' } else { '.png' }
+if (!$OutputFile) { $OutputFile=Join-Path ([IO.Path]::GetDirectoryName($src)) ([IO.Path]::GetFileNameWithoutExtension($src)+"-$Action$ext") }
+$dest=$ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputFile)
+if ($dest -notmatch '^[a-zA-Z]:' -or [IO.DriveInfo]::new([IO.Path]::GetPathRoot($dest)).DriveType -eq 'Network' -or
+    [IO.Path]::GetExtension($dest) -ne $ext -or (Test-Path -LiteralPath $dest)) { throw "Choose a new local $ext output file." }
+$params=@($models,$Action.ToLowerInvariant(),$src,$dest)
+if ($Action -eq 'speech') {
+    $ff=Find-MediaDecoder
+    if (!$ff) { throw 'FFmpeg is missing.' }
+    $params+=@($Language.ToLowerInvariant(),$ff)
+} elseif ($Action -eq 'erase') {
+    $selection=Select-LocalFile $Mask 'Choose a matching mask. White pixels will be replaced.'
+    if (!$selection) { return }
+    $params+=$selection
+}
+& $exe -I -B -X utf8 "$PSScriptRoot/tools/media/run.py" @params
+if ($LASTEXITCODE) { throw 'Local inference failed.' }
+Write-Host "Saved $dest" -ForegroundColor Green
+'@
+        'src/AppxManifest.xml' = @'
+<?xml version="1.0" encoding="utf-8"?>
+<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+ xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+ xmlns:uap5="http://schemas.microsoft.com/appx/manifest/uap/windows10/5"
+ xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
+ xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+ xmlns:systemai="http://schemas.microsoft.com/appx/manifest/systemai/windows10"
+ IgnorableNamespaces="uap uap5 uap10 rescap systemai">
+  <Identity Name="LocalAI.PhiSilicaRTXApp" Publisher="CN=LocalAI" Version="1.0.0.0" ProcessorArchitecture="x64" />
+  <Properties>
+    <DisplayName>Phi Silica RTX App</DisplayName>
+    <PublisherDisplayName>Local AI</PublisherDisplayName>
+    <Logo>Silica.png</Logo>
+  </Properties>
+  <Resources><Resource Language="en-US"/></Resources>
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.26100.0" MaxVersionTested="10.0.26226.0"/>
+
+  </Dependencies>
+  <Applications>
+    <Application Id="Silica" Executable="PhiRTX.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements DisplayName="Phi Silica RTX App" Description="Use Phi Silica on supported Windows devices" BackgroundColor="transparent" Square150x150Logo="Silica.png" Square44x44Logo="Silica.png" />
+      <Extensions>
+        <uap5:Extension Category="windows.appExecutionAlias" EntryPoint="Windows.FullTrustApplication">
+          <uap5:AppExecutionAlias><uap5:ExecutionAlias Alias="PhiSilicaRTXApp.exe"/></uap5:AppExecutionAlias>
+        </uap5:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust"/>
+    <systemai:Capability Name="systemAIModels"/>
+  </Capabilities>
+</Package>
+'@
+        'src/NativeModelRequest.cs' = @'
+#nullable enable
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using Microsoft.Windows.AI.Imaging;
+using Microsoft.Windows.AI.Text;
+using Microsoft.Windows.AI.Video;
+using Windows.Graphics.Imaging;
+using Windows.Foundation;
+using Windows.Media.Ocr;
+using Windows.Storage;
+
+internal static class NativeModelRequest
+{
+    private const string Capital = "What is the capital of France? Reply with one word.";
+    private const string Sample = "The service will close on Friday for maintenance. It will reopen on Monday at 9 AM.";
+    private const string Schema = "{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"}},\"required\":[\"city\"]}";
+    private static readonly JsonSerializerOptions Json = new() { WriteIndented = true, PropertyNameCaseInsensitive = true };
+
+    internal sealed record Request(string Mode, string Prompt, string[]? Operations, string? Schema, string? FollowUp);
+    internal sealed record Check(string Operation, string Status, string? Text = null, int? Chunks = null);
+
+    internal static async Task<int> RunAsync(string requestPath, string resultPath)
+    {
+        var checks = new List<Check>();
+        void Save() => File.WriteAllText(resultPath, JsonSerializer.Serialize(checks, Json));
+
+        try
+        {
+            var request = JsonSerializer.Deserialize<Request>(File.ReadAllText(requestPath), Json)
+                ?? throw new InvalidDataException("A request object is required.");
+            if (request.Mode == "ocr")
+            {
+                checks.Add(await ReadImageAsync(request.Prompt));
+                Save();
+                return 0;
+            }
+            if (request.Mode == "capabilities")
+            {
+                var probes = new (string Name, Func<string> GetState)[] {
+                    ("LanguageModel", () => LanguageModel.GetReadyState().ToString()),
+                    ("TextRecognizer", () => TextRecognizer.GetReadyState().ToString()),
+                    ("ImageDescriptionGenerator", () => ImageDescriptionGenerator.GetReadyState().ToString()),
+                    ("ImageObjectExtractor", () => ImageObjectExtractor.GetReadyState().ToString()),
+                    ("ImageObjectRemover", () => ImageObjectRemover.GetReadyState().ToString()),
+                    ("ImageScaler", () => ImageScaler.GetReadyState().ToString()),
+                    ("VideoScaler", () => VideoScaler.GetReadyState().ToString()),
+                    ("Windows.Media.Ocr", () => OcrEngine.TryCreateFromUserProfileLanguages() is null ? "NoRecognitionLanguage" : "Ready")
+                };
+                foreach (var probe in probes)
+                {
+                    try
+                    {
+                        checks.Add(await Task.Run(() => ReadAvailability(probe.Name, probe.GetState))
+                            .WaitAsync(TimeSpan.FromSeconds(10)));
+                    }
+                    catch (TimeoutException) { checks.Add(new Check(probe.Name, "Timeout")); }
+                    Save();
+                }
+                return 0;
+            }
+            try { checks.Add(new Check("GetReadyState", LanguageModel.GetReadyState().ToString())); }
+            catch (Exception error) { checks.Add(new Check("GetReadyState", $"0x{error.HResult:X8}", error.Message)); }
+            Save();
+            if (request.Mode == "status") return 0;
+
+            if (request.Mode == "prepare")
+            {
+                if (LanguageModel.GetReadyState().ToString() == "NotReady")
+                {
+                    var preparation = await LanguageModel.EnsureReadyAsync().AsTask().WaitAsync(TimeSpan.FromMinutes(15));
+                    checks.Add(new Check("EnsureReadyAsync", preparation.Status.ToString()));
+                    Save();
+                }
+                request = request with { Mode = "generate" };
+            }
+            using var model = await LanguageModel.CreateAsync().AsTask().WaitAsync(TimeSpan.FromMinutes(2));
+            checks.Add(new Check("CreateAsync", "Ready"));
+            Save();
+            string[] operations = request.Mode == "probe"
+                ? request.Operations ?? new[] { "generate", "stream", "structured", "summarize", "rewrite", "table", "embed", "context" }
+                : new[] { request.Mode };
+            foreach (string operation in operations)
+            {
+                string prompt = request.Mode == "probe" ? Defaults(operation) : request.Prompt;
+                try
+                {
+                    string? followUp = request.Mode == "probe" ? "What was the project code?" : request.FollowUp;
+                    string? schema = request.Mode == "probe" ? Schema : request.Schema;
+                    using var cancellation = new CancellationTokenSource();
+                    long last = Environment.TickCount64;
+                    void Progress()
+                    {
+                        Interlocked.Exchange(ref last, Environment.TickCount64);
+                        // Notify the parent without persisting partial text.
+                        try { File.SetLastWriteTimeUtc(resultPath, DateTime.UtcNow); }
+                        catch (IOException) { }
+                        catch (UnauthorizedAccessException) { }
+                    }
+                    var pending = operation == "embed"
+                        ? Task.Run(() => RunOperation(model, operation, prompt, schema, followUp, cancellation.Token, Progress))
+                        : RunOperation(model, operation, prompt, schema, followUp, cancellation.Token, Progress);
+                    try
+                    {
+                        while (!pending.IsCompleted)
+                        {
+                            await Task.WhenAny(pending, Task.Delay(1000));
+                            if (!pending.IsCompleted && Environment.TickCount64 - Interlocked.Read(ref last) >= 150000)
+                                throw new TimeoutException();
+                        }
+                        checks.Add(await pending);
+                    }
+                    catch (TimeoutException)
+                    {
+                        try { await cancellation.CancelAsync().WaitAsync(TimeSpan.FromSeconds(2)); }
+                        catch { /* The worker still has a hard deadline. */ }
+                        throw;
+                    }
+                }
+                catch (TimeoutException)
+                {
+                    checks.Add(new Check(operation, "Timeout"));
+                    Save();
+                    // End this worker rather than disposing a model with an in-flight request.
+                    Environment.Exit(1);
+                }
+                catch (Exception error)
+                {
+                    checks.Add(new Check(operation, $"0x{error.HResult:X8}", error.Message));
+                }
+                Save();
+            }
+            return checks.Skip(2).Any(check => check.Status is not ("Complete" or "Ready")) ? 1 : 0;
+        }
+        catch (Exception error)
+        {
+            checks.Add(new Check("Initialization", $"0x{error.HResult:X8}", error.Message));
+            Save();
+            return 1;
+        }
+    }
+
+    private static Check ReadAvailability(string name, Func<string> getState)
+    {
+        try { return new Check(name, getState()); }
+        catch (Exception error) { return new Check(name, $"0x{error.HResult:X8}", error.Message); }
+    }
+
+    private static async Task<Check> ReadImageAsync(string path)
+    {
+        var engine = OcrEngine.TryCreateFromUserProfileLanguages()
+            ?? throw new InvalidOperationException("Windows OCR has no recognition language matching this user's settings.");
+        var image = await StorageFile.GetFileFromPathAsync(Path.GetFullPath(path));
+        using var input = await image.OpenReadAsync();
+        var decoder = await BitmapDecoder.CreateAsync(input);
+        if (decoder.PixelWidth > OcrEngine.MaxImageDimension || decoder.PixelHeight > OcrEngine.MaxImageDimension)
+            throw new ArgumentException($"Input exceeds the Windows OCR limit of {OcrEngine.MaxImageDimension} pixels per side.");
+        using var bitmap = await decoder.GetSoftwareBitmapAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied);
+        var result = await engine.RecognizeAsync(bitmap);
+        return new Check("ocr", "Complete", result.Text);
+    }
+
+    private static string Defaults(string operation) => operation switch
+    {
+        "structured" => "Return the capital of France as a JSON object with a city field.",
+        "summarize" or "rewrite" => Sample,
+        "table" => "Create a table: France — Paris. Japan — Tokyo.",
+        "context" => "The project code is Cedar. Reply with OK.",
+        _ => Capital
+    };
+
+    private static async Task<T> AwaitResult<T, TProgress>(IAsyncOperationWithProgress<T, TProgress> operation, CancellationToken cancellation, Action? progress = null)
+    {
+        if (progress != null) operation.Progress = (_, part) => {
+            if (part is not null && part is not "") progress();
+        };
+        using var registration = cancellation.Register(operation.Cancel);
+        return await operation;
+    }
+
+    private static async Task<T> AwaitResult<T>(IAsyncOperation<T> operation, CancellationToken cancellation, Action? progress = null)
+    {
+        using var registration = cancellation.Register(operation.Cancel);
+        return await operation;
+    }
+
+    private static async Task<Check> RunOperation(LanguageModel model, string operation, string prompt, string? schema,
+        string? followUp, CancellationToken cancellation, Action progress)
+    {
+        if (string.IsNullOrWhiteSpace(prompt) || prompt.Length > 12000)
+            throw new ArgumentException("Enter a prompt between 1 and 12000 characters.");
+
+        switch (operation)
+        {
+            case "prompt-length":
+                return new Check(operation, "Complete", model.GetUsablePromptLength(prompt).ToString());
+            case "generate":
+            case "stream":
+                if (model.GetUsablePromptLength(prompt) < (ulong)prompt.Length)
+                    throw new ArgumentException("The prompt does not fit the model context.");
+                int chunks = 0;
+                var pending = model.GenerateResponseAsync(prompt);
+                pending.Progress = (_, part) => {
+                    if (string.IsNullOrEmpty(part)) return;
+                    Interlocked.Increment(ref chunks);
+                    progress();
+                };
+                var generated = await AwaitResult(pending, cancellation);
+                return new Check(operation, generated.Status.ToString(), generated.Text,
+                    operation == "stream" ? chunks : null);
+            case "context":
+                if (string.IsNullOrWhiteSpace(followUp) || followUp.Length > 12000)
+                    throw new ArgumentException("This operation needs a follow-up prompt of at most 12000 characters.");
+                using (var context = model.CreateContext())
+                {
+                    var options = new LanguageModelOptions();
+                    var first = await AwaitResult(model.GenerateResponseAsync(context, prompt, options), cancellation, progress);
+                    if (first.Status != LanguageModelResponseStatus.Complete)
+                        return new Check(operation, first.Status.ToString(), first.Text);
+                    var second = await AwaitResult(model.GenerateResponseAsync(context, followUp, options), cancellation, progress);
+                    return new Check(operation, second.Status.ToString(), second.Text);
+                }
+            case "structured":
+                if (string.IsNullOrWhiteSpace(schema) || schema.Length > 16000)
+                    throw new ArgumentException("This operation needs a JSON schema of at most 16000 characters.");
+                using (var definition = JsonDocument.Parse(schema))
+                    if (definition.RootElement.ValueKind != JsonValueKind.Object)
+                        throw new ArgumentException("The schema must be a JSON object.");
+                var structured = await AwaitResult(model.GenerateStructuredJsonResponseAsync(prompt, schema), cancellation, progress);
+                return new Check(operation, structured.Status.ToString(), structured.Text);
+            case "rewrite":
+                var rewrite = await AwaitResult(new TextRewriter(model).RewriteAsync(prompt), cancellation, progress);
+                return new Check(operation, rewrite.Status.ToString(), rewrite.Text);
+            case "summarize":
+                var summary = await AwaitResult(new TextSummarizer(model).SummarizeAsync(prompt), cancellation, progress);
+                return new Check(operation, summary.Status.ToString(), summary.Text);
+            case "table":
+                var table = await AwaitResult(new TextToTableConverter(model).ConvertAsync(prompt), cancellation, progress);
+                return new Check(operation, table.Status.ToString(),
+                    table.Status == LanguageModelResponseStatus.Complete
+                        ? JsonSerializer.Serialize(table.GetRows().Select(row => row.GetColumns())) : null);
+            case "embed":
+                var embedding = model.GenerateEmbeddingVectors(prompt);
+                return new Check(operation, embedding.Status.ToString(),
+                    JsonSerializer.Serialize(embedding.EmbeddingVectors));
+            default:
+                throw new ArgumentException($"Unknown operation: {operation}.");
+        }
+    }
+}
+'@
+        'src/NuGet.Config' = @'
+<configuration><packageSources><clear/><add key="nuget.org" value="https://api.nuget.org/v3/index.json"/></packageSources></configuration>
+'@
+        'src/PhiRTX.csproj' = @'
+<Project Sdk="Microsoft.NET.Sdk">
+<PropertyGroup><TargetFramework>net10.0-windows10.0.26100.0</TargetFramework><UseWPF>true</UseWPF><OutputType>WinExe</OutputType><RuntimeIdentifier>win-x64</RuntimeIdentifier><PlatformTarget>x64</PlatformTarget><WindowsPackageType>MSIX</WindowsPackageType><WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained><EnableMsixTooling>false</EnableMsixTooling><ImplicitUsings>disable</ImplicitUsings><AssemblyName>PhiRTX</AssemblyName></PropertyGroup>
+<ItemGroup><PackageReference Include="Microsoft.WindowsAppSDK.AI" Version="2.7.2" /></ItemGroup>
+</Project>
+'@
+        'src/Program.cs' = @'
+using System;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Threading;
+using Microsoft.Windows.AI.Text;
+
+internal sealed class Phi : Window {
+    LanguageModel model;
+    CancellationTokenSource cancel;
+    readonly TextBox question=new(), answer=new();
+    readonly TextBlock status=new();
+    readonly Button submit=new(),copy=new(),clear=new();
+    readonly DispatcherTimer timer=new(){Interval=TimeSpan.FromSeconds(1)};
+    readonly System.Diagnostics.Stopwatch elapsed=new();
+    string phase="";
+    static SolidColorBrush Ink(string rgb)=>new((Color)ColorConverter.ConvertFromString(rgb));
+    static void Setup(Button b,string label,bool primary=false){
+        b.Content=label; b.Padding=new Thickness(17,9,17,9); b.Cursor=Cursors.Hand;
+        b.Foreground=Ink(primary?"#062620":"#F4FAFC"); b.Background=Ink(primary?"#6FE2C5":"#243442");
+        b.BorderThickness=new Thickness(0); b.FontSize=14; b.FontWeight=FontWeights.SemiBold;
+        b.Margin=new Thickness(6,0,0,0);
+        var frame=new FrameworkElementFactory(typeof(Border));
+        frame.SetValue(Border.CornerRadiusProperty,new CornerRadius(8));
+        frame.SetValue(Border.BackgroundProperty,new TemplateBindingExtension(Button.BackgroundProperty));
+        frame.SetValue(Border.PaddingProperty,new TemplateBindingExtension(Button.PaddingProperty));
+        var content=new FrameworkElementFactory(typeof(ContentPresenter));
+        content.SetValue(HorizontalAlignmentProperty,HorizontalAlignment.Center);
+        content.SetValue(VerticalAlignmentProperty,VerticalAlignment.Center);
+        frame.AppendChild(content); b.Template=new ControlTemplate(typeof(Button)){VisualTree=frame};
+        b.MouseEnter+=(_,_)=>b.Opacity=.78; b.MouseLeave+=(_,_)=>b.Opacity=1;
+    }
+    static TextBlock Label(string s,int size,string color)=>new(){Text=s,FontSize=size,Foreground=Ink(color),FontWeight=FontWeights.SemiBold,VerticalAlignment=VerticalAlignment.Center};
+    public Phi(){
+        Title="Phi Silica RTX App"; Width=820; Height=685; MinWidth=550; MinHeight=510;
+        WindowStartupLocation=WindowStartupLocation.CenterScreen; Background=Ink("#101923");
+        FontFamily=new FontFamily("Segoe UI"); FontSize=15;
+        Icon=new System.Windows.Media.Imaging.BitmapImage(new Uri(Path.Combine(AppContext.BaseDirectory,"Silica.png")));
+        var grid=new Grid(){Margin=new Thickness(26,20,26,22)};Content=grid;
+        foreach(var h in new[]{46,38,115,58,0,36})grid.RowDefinitions.Add(new RowDefinition{Height=h==0?new GridLength(1,GridUnitType.Star):new GridLength(h)});
+        void Add(UIElement u,int r){Grid.SetRow(u,r);grid.Children.Add(u);}
+        var title=Label("Phi Silica",27,"#F3F8FC");Add(title,0);
+        var tag=Label("LOCAL   /   WINDOWS AI",12,"#74DEC8");tag.HorizontalAlignment=HorizontalAlignment.Right;Add(tag,0);
+        Add(Label("Your prompt",15,"#DCE5EF"),1);
+        void Field(TextBox t,int row){
+            t.Background=Ink("#172431");t.Foreground=Ink("#F5F8FA");t.CaretBrush=Ink("#84F7D8");t.BorderThickness=new Thickness(0);
+            t.TextWrapping=TextWrapping.Wrap;t.AcceptsReturn=true;t.VerticalScrollBarVisibility=ScrollBarVisibility.Auto;t.FontSize=16;
+            Add(new Border{Child=t,Background=t.Background,CornerRadius=new CornerRadius(11),Padding=new Thickness(14,12,10,12),BorderBrush=Ink("#314456"),BorderThickness=new Thickness(1)},row);
+        }
+        Field(question,2);Field(answer,4);answer.IsReadOnly=true;
+        question.ToolTip="Ctrl + Enter to send";answer.ToolTip="The latest answer stays visible until you send another prompt.";
+        Setup(submit,"Send  ↗",true);Setup(copy,"Copy");Setup(clear,"Clear");
+        var buttons=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,VerticalAlignment=VerticalAlignment.Center};
+        buttons.Children.Add(clear);buttons.Children.Add(copy);buttons.Children.Add(submit);
+        Add(Label("Answer",15,"#DCE5EF"),3);Add(buttons,3);
+        status.Foreground=Ink("#ACC1D2"); status.FontSize=13;status.VerticalAlignment=VerticalAlignment.Bottom;status.TextTrimming=TextTrimming.CharacterEllipsis; Add(status,5);
+        status.Text="Ctrl + Enter to send · Each request starts without history.";
+        timer.Tick+=(_,_)=>status.Text=phase+"  ·  "+elapsed.Elapsed.ToString(@"mm\:ss");
+        submit.Click+=async(_,_)=>{if(cancel!=null){cancel.Cancel();phase="Cancelling …";}else await Send();};
+        clear.Click+=(_,_)=>{question.Clear();answer.Clear();status.Text="Ready";question.Focus();};
+        copy.Click+=(_,_)=>{if(answer.Text.Length>0)try{Clipboard.SetText(answer.Text);status.Text="Answer copied";}catch{status.Text="Clipboard unavailable";}};
+        question.PreviewKeyDown+=async(_,e)=>{if(e.Key==Key.Enter&&Keyboard.Modifiers==ModifierKeys.Control&&cancel==null){e.Handled=true;await Send();}};
+        Loaded+=(_,_)=>question.Focus();
+        Closed+=(_,_)=>{cancel?.Cancel();if(cancel==null)model?.Dispose();};
+    }
+    async Task<string> Ask(string text,CancellationToken ct){
+        if(model==null){
+            phase="Loading model …";var load=LanguageModel.CreateAsync();
+            using var onCancel=ct.Register(()=>load.Cancel());model=await load;
+        }
+        ct.ThrowIfCancellationRequested();phase="Generating response …";
+        var op=model.GenerateResponseAsync(text);
+        using var stop=ct.Register(()=>op.Cancel());
+        var result=await op;
+        if(result.Status!=LanguageModelResponseStatus.Complete) throw new Exception(result.Status+" "+result.ExtendedError?.Message);
+        return result.Text;
+    }
+    async Task Send(){
+        string text=question.Text.Trim();if(text.Length==0){question.Focus();status.Text="Enter a prompt first.";return;}
+        cancel=new(); var ct=cancel.Token;
+        clear.IsEnabled=copy.IsEnabled=false;submit.Content="Cancel";question.IsReadOnly=true;
+        answer.Clear();phase="Starting …";status.Text="The first response may take several minutes.";
+        elapsed.Restart();timer.Start();
+        try{answer.Text=await Task.Run(()=>Ask(text,ct));status.Text=$"Completed in {elapsed.Elapsed.TotalSeconds:F0} s  ·  No history saved";answer.ScrollToHome();}
+        catch(Exception ex){status.Text=ct.IsCancellationRequested?"Cancelled":"Local inference failed";if(!ct.IsCancellationRequested)answer.Text=$"{ex.Message} (0x{ex.HResult:X8})";model?.Dispose();model=null;}
+        finally{timer.Stop();elapsed.Stop();submit.Content="Send  ↗";cancel.Dispose();cancel=null;question.IsReadOnly=false;clear.IsEnabled=copy.IsEnabled=true;}
+    }
+    [STAThread] public static void Main(string[] args){
+        if(args.Length==3 && args[0]=="--model-request"){
+            Environment.ExitCode=Task.Run(()=>NativeModelRequest.RunAsync(args[1],args[2])).GetAwaiter().GetResult();
+            return;
+        }
+        var app=new Application();
+        app.Run(new Phi());
+    }
+}
+'@
+        'src/Silica.png' = @'
+iVBORw0KGgoAAAANSUhEUgAAAJYAAACWCAIAAACzY+a1AAABqElEQVR4nO3UsU0DQRRFUZdACLFzIhqgIRBF0giVkJJj+fnuHukWME/nay5PL1elu8xfoH+GMB/CfAjzIcyHMB/CfAjzIcyHMB/CfAjzIcyHMB/CfAjzIcyHMB/CfAjzIcyHMB/CfAjzIcyHMB/CfAjzIcyHMB/CfAjzbQjfP7+OGsJ8CPMhzHcWQt0whPnuQbj9Z+7fnfcizO9FmN+LML8XYX7voxB+/HznQogQ4TqECBGuQ4gQ4TqECM9B+Pz6Ng8hQoTrECJEuA4hQoTrECJEuA4hQoTrECJEuA4hQoTrECJEuA4hQoTrECJEuA4hQoTrECJEuA4hQoTrECJEuA4hQoTrECJEuA4hQoTrECJEuA4hQoTrECJEuA4hQoTrECJEuA4hwnMTPnIIESJchxAhwnUIESJchxDhsQiPFMJ8CPMhzIcwH8J8ByTUAQn/3unBQpgPYT6E+c5CqBuGMB/CfAjzIcyHMB/CfAjzIcyHMB/CfAjzIcyHMB/CfAjzIcyHMB/CfAjzIcyHMB/CfAjzIcyHMB/CfAjzIcyHMB/CfAjzIbzW+wXC7SVW4tYRzgAAAABJRU5ErkJggg==
+'@
+        'tools/Aion-WebGPU.json' = @'
+{
+  "base": "https://huggingface.co/microsoft/Aion-1.0-Instruct-2.3B-ONNX-WebGPU/resolve/1677687f0a7ff7d635dbaf2d00e82f5fa5d42c7b",
+  "files": [
+    {
+      "name": "LICENSE",
+      "length": 1074,
+      "sha256": "7DF20DCDF9197E9945C14858D41C60F11B52B93E5B69E2B63416B874D598D322"
+    },
+    {
+      "name": "config.json",
+      "length": 1781,
+      "sha256": "7BCA3022656FDEE3C69E720588A3C5F1DED623E432F5408F14541BDEFB393435"
+    },
+    {
+      "name": "generation_config.json",
+      "length": 252,
+      "sha256": "9FFE7B71A299E181B03005A9143DAFEA3A374EF76365A18AD2C05FC229BE263D"
+    },
+    {
+      "name": "genai_config.json",
+      "length": 1571,
+      "sha256": "3C01587E82BC921D0965EAA77CCAB3CB1A440B9629C7AA65BEDCB3C302922C9F"
+    },
+    {
+      "name": "chat_template.jinja",
+      "length": 4286,
+      "sha256": "36F20C222F9F7CC374987623008542E7C4D63D3B9C35FD6B05518A04AF35DF03"
+    },
+    {
+      "name": "tokenizer_config.json",
+      "length": 342,
+      "sha256": "58CEC46A03FA520F03C961A0282C86A97492190170565D88A9213D5C7768A554"
+    },
+    {
+      "name": "tokenizer.json",
+      "length": 15524476,
+      "sha256": "7EA8BDF68C3E7549A3FB4342523288CE628F6AB56A618F9A4DFB234A0B4D46A8"
+    },
+    {
+      "name": "model.onnx",
+      "length": 1092291,
+      "sha256": "3A3F5C67C1BCC70D3C81AB2350D7D3AD09419CE925F0DED96A3731725EDCDB19"
+    },
+    {
+      "name": "model.onnx.data",
+      "length": 1291678720,
+      "sha256": "685D5D028F951401CDBC427D613ABF284232B89ED22187FAA9CAA12AC289B7C9"
+    }
+  ]
+}
+'@
+        'tools/AionSmoke/AionSmoke.csproj' = @'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <PlatformTarget>x64</PlatformTarget>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="AionInstructPreview.Text.Framework" Version="[1.1.1]" />
+    <PackageReference Include="Microsoft.Windows.CsWinRT" Version="2.3.1" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.Foundation" Version="[2.0.20]" />
+  </ItemGroup>
+</Project>
+'@
+        'tools/AionSmoke/NuGet.Config' = @'
+<?xml version="1.0" encoding="utf-8"?>
+<configuration>
+  <packageSources>
+    <clear />
+    <add key="verified-aion" value="../../package-cache" />
+    <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
+  </packageSources>
+</configuration>
+'@
+        'tools/AionSmoke/Program.cs' = @'
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using AionInstructPreview.Text;
+
+if (args.Length is < 1 or > 2)
+{
+    Console.Error.WriteLine("Usage: AionSmoke <result.json> [input.txt]");
+    return 2;
+}
+
+string prompt = args.Length == 2 ? File.ReadAllText(args[1]) : "What is the capital of France? Reply with one word.";
+try
+{
+    Packages.Attach("Microsoft.WindowsAppRuntime.2_8wekyb3d8bbwe", (2UL << 48) | (1UL << 16));
+    Packages.Attach("Microsoft.AionInstructPreview.Framework.1.0_8wekyb3d8bbwe", (1UL << 48) | (1UL << 32) | 2UL);
+    using var model = await LanguageModel.CreateAsync();
+    using var context = model.CreateContext();
+    var options = new LanguageModelOptions { Temperature = 0.5f, TopP = 0.9f, TopK = 40 };
+    var response = await model.GenerateResponseAsync(context, prompt, options);
+    bool passed = response.Status == LanguageModelResponseStatus.Complete && !string.IsNullOrWhiteSpace(response.Text);
+    File.WriteAllText(args[0], JsonSerializer.Serialize(new
+    {
+        passed,
+        status = response.Status.ToString(),
+        answer = response.Text
+    }));
+    return passed ? 0 : 1;
+}
+catch (Exception error)
+{
+    File.WriteAllText(args[0], JsonSerializer.Serialize(new
+    {
+        passed = false,
+        status = $"{error.GetType().Name} 0x{error.HResult:X8}",
+        detail = error.Message
+    }));
+    return 1;
+}
+
+internal static class Packages
+{
+    [DllImport("kernelbase.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int TryCreatePackageDependency(
+        IntPtr user, string family, ulong version, int architectures, int lifetime,
+        string? artifact, int options, out IntPtr dependency);
+
+    [DllImport("kernelbase.dll", ExactSpelling = true)]
+    private static extern int AddPackageDependency(
+        IntPtr dependency, int rank, int options, out IntPtr context, out IntPtr resolvedName);
+
+    public static void Attach(string family, ulong version)
+    {
+        int result = TryCreatePackageDependency(IntPtr.Zero, family, version, 4, 0, null, 0, out var id);
+        if (result == 0)
+        {
+            result = AddPackageDependency(id, 0, 0, out _, out _);
+        }
+        if (result != 0)
+        {
+            throw new COMException($"Could not attach the framework package {family}.", result);
+        }
+    }
+}
+'@
+        'tools/AionWebGpu.py' = @'
+"""Smoke-test Microsoft's Aion ONNX WebGPU model."""
+
+import json
+import sys
+from pathlib import Path
+
+import onnxruntime_genai as genai
+
+
+def run(directory: Path, text: str | None = None) -> dict:
+    config = genai.Config(str(directory))
+    config.clear_providers()
+    config.append_provider("webgpu")
+    model = genai.Model(config)
+    tokenizer = genai.Tokenizer(model)
+    messages = [{"role": "user", "content": text or "What is the capital of France? Reply with one word."}]
+    template = (directory / "chat_template.jinja").read_text(encoding="utf-8")
+    prompt = tokenizer.apply_chat_template(
+        json.dumps(messages), template_str=template, add_generation_prompt=True
+    )
+    tokens = tokenizer.encode(prompt)
+    params = genai.GeneratorParams(model)
+    if len(tokens) >= 4096:
+        raise ValueError("The prompt exceeds the configured context window.")
+    params.set_search_options(max_length=min(4096, len(tokens) + (128 if text else 64)), do_sample=False)
+    generator = genai.Generator(model, params)
+    generator.append_tokens(tokens)
+    stream = tokenizer.create_stream()
+    parts = []
+    while not generator.is_done():
+        generator.generate_next_token()
+        parts.append(stream.decode(generator.get_next_tokens()[0]))
+    answer = "".join(parts).strip()
+    return {"passed": bool(answer) if text else "paris" in answer.lower(), "answer": answer, "backend": "WebGPU"}
+
+
+if __name__ == "__main__":
+    result_path = Path(sys.argv[2])
+    try:
+        prompt = Path(sys.argv[3]).read_text(encoding="utf-8") if len(sys.argv) == 4 else None
+        result = run(Path(sys.argv[1]), prompt)
+    except Exception as error:
+        result = {"passed": False, "detail": f"{type(error).__name__}: {error}"}
+    result_path.write_text(json.dumps(result), encoding="utf-8")
+    sys.exit(0 if result["passed"] else 1)
+'@
+        'tools/Install-Aion.ps1' = @'
+function Get-AionAsset {
+    param([string]$Name, [string]$Sha256, [long]$Length)
+    if ($Name -notmatch '^AionInstructPreview\.[A-Za-z0-9._-]+$') { throw 'Unexpected Aion release asset name.' }
+    $file = Join-Path $cache $Name
+    if ((Test-Path -LiteralPath $file) -and (Get-Item -LiteralPath $file).Length -eq $Length -and
+        (Get-FileHash -LiteralPath $file).Hash -eq $Sha256) { return $file }
+    $part = "$file.partial"
+    try {
+        $options = @('--fail','--location','--proto','=https','--proto-redir','=https','--connect-timeout','25','--progress-bar','--max-filesize',"$Length",'--output',$part,"$aionRelease/$Name")
+        Invoke-LocalProcess (Get-Command "$env:SystemRoot/System32/curl.exe").Source $options -Timeout 1800
+        if ((Get-Item -LiteralPath $part).Length -ne $Length -or
+            (Get-FileHash -LiteralPath $part).Hash -ne $Sha256) {
+            throw "Release asset SHA-256 or size mismatch: $Name"
+        }
+        Move-Item -LiteralPath $part -Destination $file -Force
+        return $file
+    } finally {
+        if (Test-Path -LiteralPath $part) { Remove-Item -LiteralPath $part -Force }
+    }
+}
+
+function Install-AionFramework {
+    if (!$script:acceptedPreview) { throw 'The preview terms must be accepted first.' }
+    $packageName = 'AionInstructPreview.LanguageModel.Framework_1.1.0.2_x64.msix'
+    $manifestFile = Get-AionAsset "$packageName.parts.json" '9EB2767D4F4C39513D625305300293309C1595B1FFD79C377DFA079ED8B6DDE8' 1156
+    $manifest = Get-Content -LiteralPath $manifestFile -Raw | ConvertFrom-Json
+    if ($manifest.fileName -cne $packageName -or $manifest.schemaVersion -ne 1) {
+        throw 'Unexpected Aion split package manifest.'
+    }
+    $msix = Join-Path $cache $packageName
+    if (!(Test-Path -LiteralPath $msix) -or (Get-FileHash -LiteralPath $msix).Hash -ne $manifest.sha256) {
+        if ([IO.DriveInfo]::new([IO.Path]::GetPathRoot($cache)).AvailableFreeSpace -lt 7GB -or
+            [IO.DriveInfo]::new([IO.Path]::GetPathRoot($env:ProgramFiles)).AvailableFreeSpace -lt 4GB) {
+            throw 'Aion requires free space for download, reassembly, and installation.'
+        }
+        $pending = "$msix.partial"
+        try {
+            $output = [IO.File]::Open($pending,[IO.FileMode]::Create)
+            try {
+                foreach ($part in $manifest.parts) {
+                    Show-Status 'DOWNLOAD' $part.name Cyan
+                    $file = Get-AionAsset $part.name $part.sha256 $part.length
+                    $stream = [IO.File]::OpenRead($file)
+                    try { $stream.CopyTo($output) } finally { $stream.Dispose() }
+                    Remove-Item -LiteralPath $file -Force
+                }
+            } finally { $output.Dispose() }
+            if ((Get-Item -LiteralPath $pending).Length -ne $manifest.length -or
+                (Get-FileHash -LiteralPath $pending).Hash -ne $manifest.sha256) {
+                throw 'The assembled Aion framework failed verification.'
+            }
+            Move-Item -LiteralPath $pending -Destination $msix -Force
+        } finally {
+            if (Test-Path -LiteralPath $pending) { Remove-Item -LiteralPath $pending -Force }
+        }
+    }
+    $signature = Get-AuthenticodeSignature -FilePath $msix
+    if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '^CN=Microsoft Corporation,') {
+        throw 'The Aion MSIX did not pass Microsoft signature verification.'
+    }
+    Add-AppxPackage -Path $msix
+}
+
+function Invoke-Aion {
+    param([int]$Attempt)
+    $runtime = Get-AppxPackage -Name 'Microsoft.WindowsAppRuntime.2' |
+        Where-Object { $_.Architecture -eq 'X64' -and $_.Status -eq 'Ok' -and $_.Version -ge [version]'2.0.1.0' }
+    if (!$runtime) { Install-WingetPackage 'Microsoft.WindowsAppRuntime.2.0' }
+    $framework = Get-AppxPackage -Name 'Microsoft.AionInstructPreview.Framework.1.0' |
+        Where-Object { $_.Architecture -eq 'X64' -and $_.Status -eq 'Ok' -and $_.Version -ge [version]'1.1.0.2' }
+    if (!$framework) {
+        Install-AionFramework
+        $framework = Get-AppxPackage -Name 'Microsoft.AionInstructPreview.Framework.1.0' |
+            Where-Object { $_.Architecture -eq 'X64' -and $_.Status -eq 'Ok' -and $_.Version -ge [version]'1.1.0.2' }
+        if (!$framework) { throw 'Aion installation completed without a usable framework registration.' }
+    }
+    Show-Status 'INSTALLED' "Aion framework $($framework.Version). Checking the execution provider." DarkCyan
+    $null = Get-AionAsset 'AionInstructPreview.Text.Framework.1.1.1.nupkg' '057A96339B76742B050E20F0A1FB796FB4323942D81613B4D580756E5BAAFCDE' 55877
+    $paths = @("$env:ProgramFiles/dotnet/dotnet.exe",'dotnet.exe')
+    $dotnet = Find-Executable $paths
+    if (!$dotnet -or !(@(& $dotnet --list-sdks) -match '^10\.')) {
+        Install-WingetPackage 'Microsoft.DotNet.SDK.10'
+        $dotnet = Find-Executable $paths
+        if (!$dotnet -or !(@(& $dotnet --list-sdks) -match '^10\.')) { throw '.NET 10 SDK was not detected.' }
+    }
+    $project = Join-Path $PSScriptRoot 'AionSmoke/AionSmoke.csproj'
+    $exe = Join-Path $PSScriptRoot 'AionSmoke/bin/Release/net10.0-windows10.0.26100.0/win-x64/AionSmoke.exe'
+    if ($Attempt -le 2 -or !(Test-Path -LiteralPath $exe)) {
+        $nugetConfig = Join-Path $PSScriptRoot 'AionSmoke/NuGet.Config'
+        Invoke-LocalProcess $dotnet @('restore',$project,'--configfile',$nugetConfig) -Timeout 300
+        $buildArgs = @('build',$project,'-c','Release','--nologo','--no-restore')
+        if ($Attempt -eq 2) { $buildArgs += '--no-incremental' }
+        Invoke-LocalProcess $dotnet $buildArgs -Timeout 300
+    }
+    $resultPath = Join-Path $cache 'aion-selftest.json'
+    if (Test-Path -LiteralPath $resultPath) { Remove-Item -LiteralPath $resultPath -Force }
+    $failure = $null
+    try { Invoke-LocalProcess $exe @($resultPath) -Timeout 240 }
+    catch { $failure = $_ }
+    if (!(Test-Path -LiteralPath $resultPath)) {
+        if ($failure) { throw $failure }
+        throw 'Aion Preview exited without test results.'
+    }
+    $result = Get-Content -LiteralPath $resultPath -Raw | ConvertFrom-Json
+    if (!$result.passed) {
+        if ($result.detail -match 'EngineErrorEpDeviceUnavailable') {
+            throw "Aion inference: $($result.status). Execution provider device unavailable for the installed standalone framework."
+        }
+        throw "Aion inference: $($result.status) $($result.detail)"
+    }
+    if ($result.answer -notmatch '\bParis\b') { throw 'Aion generated text but failed the smoke-test answer check.' }
+    $client = Join-Path $cache 'native-client'
+    [void][IO.Directory]::CreateDirectory($client)
+    Copy-Item -Path (Join-Path (Split-Path -Parent $exe) '*') -Destination $client -Recurse -Force
+    return $result.answer.Trim()
+}
+
+function Invoke-AionWebGpu {
+    Show-Status 'FALLBACK' 'Trying Microsoft Aion ONNX with WebGPU.' Yellow
+    $webRoot = Join-Path $cache 'aion-webgpu'
+    $modelPath = Join-Path $webRoot 'model'
+    $venv = Join-Path $webRoot 'venv'
+    New-Item -ItemType Directory -Path $modelPath -Force | Out-Null
+    $python = Join-Path $venv 'Scripts/python.exe'
+    if (!(Test-Path -LiteralPath $python)) {
+        $launcher = Get-Command py.exe -ErrorAction SilentlyContinue
+        if ($launcher) {
+            & $launcher.Source -3.11 -c 'import sys' 2>$null
+            $available = $LASTEXITCODE -eq 0
+        } else { $available = $false }
+        if (!$available) { Install-WingetPackage 'Python.Python.3.11' }
+        $launcherPath = Find-Executable @('py.exe',"$env:LOCALAPPDATA/Programs/Python/Launcher/py.exe","$env:SystemRoot/py.exe")
+        if (!$launcherPath) { throw 'Python 3.11 launcher was not found.' }
+        Invoke-LocalProcess $launcherPath @('-3.11','-m','venv',$venv)
+    }
+    $required = 'from importlib.metadata import version; assert version("numpy") == "2.2.6"; assert version("onnxruntime-webgpu") == "1.27.0"; assert version("onnxruntime-genai") == "0.14.1"'
+    & $python -c $required 2>$null
+    if ($LASTEXITCODE -ne 0) {
+        Invoke-LocalProcess $python @('-m','pip','install','--only-binary=:all:','--disable-pip-version-check','numpy==2.2.6','onnxruntime-webgpu==1.27.0') -Timeout 600
+        Invoke-LocalProcess $python @('-m','pip','install','--only-binary=:all:','--disable-pip-version-check','--no-deps','onnxruntime-genai==0.14.1') -Timeout 300
+    }
+    $catalog = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'Aion-WebGPU.json') -Raw | ConvertFrom-Json
+    foreach ($asset in $catalog.files) {
+        if ($asset.name -notmatch '^[a-zA-Z0-9_.-]+$') { throw 'Unexpected Aion WebGPU asset name.' }
+        $file = Join-Path $modelPath $asset.name
+        if ((Test-Path -LiteralPath $file) -and (Get-Item -LiteralPath $file).Length -eq $asset.length -and
+            (Get-FileHash -LiteralPath $file).Hash -eq $asset.sha256) { continue }
+        if ([IO.DriveInfo]::new([IO.Path]::GetPathRoot($modelPath)).AvailableFreeSpace -lt ($asset.length + 1GB)) {
+            throw 'Not enough free space for the Aion WebGPU model.'
+        }
+        Show-Status 'DOWNLOAD' $asset.name Cyan
+        $pending = "$file.partial"
+        try {
+            $curl = (Get-Command "$env:SystemRoot/System32/curl.exe").Source
+            Invoke-LocalProcess $curl @('--fail','--location','--proto','=https','--proto-redir','=https','--connect-timeout','25','--progress-bar','--output',$pending,'--max-filesize',"$($asset.length)","$($catalog.base)/$($asset.name)") -Timeout 1800
+            if ((Get-Item -LiteralPath $pending).Length -ne $asset.length -or
+                (Get-FileHash -LiteralPath $pending).Hash -ne $asset.sha256) {
+                throw "The Aion WebGPU asset failed verification: $($asset.name)"
+            }
+            Move-Item -LiteralPath $pending -Destination $file -Force
+        } finally {
+            if (Test-Path -LiteralPath $pending) { Remove-Item -LiteralPath $pending -Force }
+        }
+    }
+    $resultPath = Join-Path $webRoot 'result.json'
+    if (Test-Path -LiteralPath $resultPath) { Remove-Item -LiteralPath $resultPath -Force }
+    try { Invoke-LocalProcess $python @((Join-Path $PSScriptRoot 'AionWebGpu.py'),$modelPath,$resultPath) -Timeout 240 }
+    catch {
+        if (!(Test-Path -LiteralPath $resultPath)) { throw }
+    }
+    $result = Get-Content -LiteralPath $resultPath -Raw | ConvertFrom-Json
+    if (!$result.passed) { throw "Aion WebGPU test failed. $($result.detail) $($result.answer)" }
+    return "WebGPU: $($result.answer)"
+}
+'@
+        'tools/Install-Media.ps1' = @'
+function Get-MediaRoot { return Join-Path $cache 'media' }
+
+function Find-MediaDecoder {
+    $ff = Get-Command ffmpeg.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($ff) { return $ff.Source }
+    foreach ($path in @("$env:LOCALAPPDATA/Microsoft/WinGet/Links/ffmpeg.exe","$env:ProgramFiles/WinGet/Links/ffmpeg.exe")){
+        if (Test-Path -LiteralPath $path) { return $path }
+    }
+    foreach ($base in @("$env:LOCALAPPDATA/Microsoft/WinGet/Packages","$env:ProgramFiles/WinGet/Packages")) {
+        $file = Get-ChildItem -Path "$base/Gyan.FFmpeg.Shared_*/ffmpeg-*/bin/ffmpeg.exe" -File -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($file) { return $file.FullName }
+    }
+}
+
+function Install-Media {
+    $folder = Get-MediaRoot
+    $venv = Join-Path $folder 'env'
+    $exe = Join-Path $venv 'Scripts/python.exe'
+    $catalog = Get-Content -Raw -LiteralPath "$PSScriptRoot/media/models.json" | ConvertFrom-Json
+    $items = @($catalog | Where-Object { $_.url -and !(Test-Path -LiteralPath (Join-Path $folder $_.file)) })
+    $required = [long](($items | Measure-Object size -Sum).Sum)
+    if (!(Test-Path -LiteralPath $exe)) { $required += 2GB }
+    if ([IO.DriveInfo]::new([IO.Path]::GetPathRoot($folder)).AvailableFreeSpace -lt ($required + 512MB)) {
+        throw 'Insufficient free space for the media environment and model cache.'
+    }
+    New-Item -ItemType Directory -Path "$folder/whisper-tiny" -Force | Out-Null
+    if (!(Test-Path -LiteralPath $exe)) {
+        $python = Find-Executable @("$env:LOCALAPPDATA/Programs/Python/Python311/python.exe","$env:ProgramFiles/Python311/python.exe")
+        if (!$python) {
+            $launcher = Find-Executable @('py.exe',"$env:LOCALAPPDATA/Programs/Python/Launcher/py.exe","$env:SystemRoot/py.exe")
+            if ($launcher) { $python = & $launcher -3.11 -c 'import sys;print(sys.executable)' 2>$null }
+        }
+        if (!$python) {
+            Install-WingetPackage 'Python.Python.3.11'
+            $python = Find-Executable @("$env:LOCALAPPDATA/Programs/Python/Python311/python.exe","$env:ProgramFiles/Python311/python.exe")
+        }
+        if (!$python) { throw 'Python 3.11 x64 is unavailable.' }
+        Invoke-LocalProcess $python @('-I','-m','venv',$venv)
+    }
+    $check = 'import importlib.metadata as m,sys;sys.exit(any(m.version(k)!=v for k,v in [("windowsml","2.9.42a0"),("onnxruntime-windowsml","1.30.1.202610302006"),("numpy","2.4.6"),("pillow","13.0.0"),("onnx","1.23.2")]))'
+    & $exe -I -c $check 2>$null
+    if ($LASTEXITCODE) {
+        Invoke-LocalProcess $exe @('-I','-m','pip','install','--disable-pip-version-check','--only-binary=:all:','--pre','windowsml[with-ort]==2.9.42a0','numpy==2.4.6','pillow==13.0.0','onnx==1.23.2') -Timeout 900
+    }
+    if (!(Find-MediaDecoder)) { Install-WingetPackage 'Gyan.FFmpeg.Shared' }
+    if (!(Find-MediaDecoder)) { throw 'FFmpeg was not found after setup.' }
+    foreach ($item in $items) {
+        $dest = Join-Path $folder $item.file
+        $part = "$dest.$([guid]::NewGuid().ToString('N')).partial"
+        Show-Status 'DOWNLOAD' $item.file Cyan
+        try {
+            Invoke-LocalProcess "$env:SystemRoot/System32/curl.exe" @('--fail','--location','--proto','=https','--proto-redir','=https','--retry','2','--connect-timeout','20','--max-filesize',"$($item.size)",'--output',$part,$item.url) -Timeout 900
+            if ((Get-Item -LiteralPath $part).Length -ne $item.size -or (Get-FileHash -LiteralPath $part).Hash -ne $item.sha256) {
+                throw "Unexpected size or SHA-256 for $($item.file)."
+            }
+            [IO.File]::Move($part,$dest)
+        } finally { if (Test-Path -LiteralPath $part) { Remove-Item -LiteralPath $part } }
+    }
+    Invoke-LocalProcess $exe @('-I','-B','-X','utf8',"$PSScriptRoot/media/run.py",$folder,'verify') -Timeout 480
+    return 'Whisper Tiny, U2NetP, SESR and LaMa verified. Choose Media from the menu.'
+}
+'@
+        'tools/media/devices.py' = @'
+import ctypes as c
+from uuid import UUID
+from ctypes import wintypes as w
+def list_devices():
+    p=c.c_void_p
+    class Desc(c.Structure):
+        _fields_=[("name",w.WCHAR*128),("vendor",w.UINT),("device",w.UINT),("subsystem",w.UINT),("rev",w.UINT),("dedicated",c.c_size_t),("system",c.c_size_t),("shared",c.c_size_t),("luid",c.c_uint64),("flags",w.UINT)]
+    def method(obj,slot,*types):
+        addr=c.cast(obj,c.POINTER(c.POINTER(p)))[0][slot]
+        return c.WINFUNCTYPE(c.c_long,p,*types)(addr)
+    factory=p()
+    c.OleDLL('dxgi').CreateDXGIFactory1(UUID('770aae78-f26f-4dba-a829-253c83d1b387').bytes_le,c.byref(factory))
+    try:
+        for i in range(16):
+            adapter=p()
+            if method(factory,12,w.UINT,c.POINTER(p))(factory,i,c.byref(adapter))!=0: break
+            desc=Desc()
+            try:
+                if method(adapter,10,c.POINTER(Desc))(adapter,c.byref(desc))==0:
+                    yield i,desc.name, f'luid_0x{desc.luid>>32:08X}_0x{desc.luid&0xffffffff:08X}'
+            finally:method(adapter,2)(adapter)
+    finally:method(factory,2)(factory)
+if __name__=='__main__':print(list(list_devices()))
+'@
+        'tools/media/models.json' = @'
+[
+  {
+    "file": "source.onnx",
+    "url": "https://huggingface.co/amd/ryzenai-sesr/resolve/bad8fad865bfb9cc88f72818c7079c6667de4d51/sesr_nchw_fp32.onnx",
+    "sha256": "4b686864a8b17cf9aaad0d787f7b7a133c95317f408cac5204701d7291199711",
+    "size": 93732
+  },
+  {
+    "file": "sesr.onnx",
+    "url": "",
+    "sha256": "3b5390802e9ee29f569f017866ad2adedbe7f8ef7a2efeed02d6cff1b49cc98b",
+    "size": 93674
+  },
+  {
+    "file": "u2netp.onnx",
+    "url": "https://github.com/danielgatis/rembg/releases/download/v0.0.0/u2netp.onnx",
+    "sha256": "309c8469258dda742793dce0ebea8e6dd393174f89934733ecc8b14c76f4ddd8",
+    "size": 4574861
+  },
+  {
+    "file": "lama.onnx",
+    "url": "https://huggingface.co/gumka/lama-onnx/resolve/d979e5c755d09d8b146fc977c78ec3ea9cdc72ed/lama_fp32.onnx",
+    "sha256": "1faef5301d78db7dda502fe59966957ec4b79dd64e16f03ed96913c7a4eb68d6",
+    "size": 208044816
+  },
+  {
+    "file": "whisper-tiny/config.json",
+    "url": "https://huggingface.co/openai/whisper-tiny/resolve/169d4a4341b33bc18d8881c4b69c2e104e1cc0af/config.json",
+    "sha256": "ffdccec4f3211f4c63310f2b7098f309fe70f3952cedc5e4d11e43f5b2379b98",
+    "size": 1983
+  },
+  {
+    "file": "whisper-tiny/generation_config.json",
+    "url": "https://huggingface.co/openai/whisper-tiny/resolve/169d4a4341b33bc18d8881c4b69c2e104e1cc0af/generation_config.json",
+    "sha256": "a5d5325911f16e74001a72fa13d6e208eee51548f994646de1f4b4cc8b35b512",
+    "size": 3747
+  },
+  {
+    "file": "whisper-tiny/model.safetensors",
+    "url": "https://huggingface.co/openai/whisper-tiny/resolve/169d4a4341b33bc18d8881c4b69c2e104e1cc0af/model.safetensors",
+    "sha256": "7ebd0e69e78190ffe1438491fa05cc1f5c1aa3a4c4db3bc1723adbb551ea2395",
+    "size": 151061672
+  },
+  {
+    "file": "whisper-tiny/preprocessor_config.json",
+    "url": "https://huggingface.co/openai/whisper-tiny/resolve/169d4a4341b33bc18d8881c4b69c2e104e1cc0af/preprocessor_config.json",
+    "sha256": "9b5cd03a36fbb8a627c64d98a5b5b126ead95a77720723944487311f0110b666",
+    "size": 184990
+  },
+  {
+    "file": "whisper-tiny/tokenizer_config.json",
+    "url": "https://huggingface.co/openai/whisper-tiny/resolve/169d4a4341b33bc18d8881c4b69c2e104e1cc0af/tokenizer_config.json",
+    "sha256": "2a4c4281cf9f51ac6ccc406fdc711a087afe6530f671fa7b80953edc498275ce",
+    "size": 282683
+  },
+  {
+    "file": "whisper-tiny/tokenizer.json",
+    "url": "https://huggingface.co/openai/whisper-tiny/resolve/169d4a4341b33bc18d8881c4b69c2e104e1cc0af/tokenizer.json",
+    "sha256": "27fc476bfe7f17299480be2273fc0608e4d5a99aba2ab5dec5374b4482d1a566",
+    "size": 2480466
+  }
+]
+'@
+        'tools/media/run.py' = @'
+"""Isolated entry point for local Windows ML workloads."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import sys
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+MODELS = json.loads((HERE / "models.json").read_text(encoding="utf-8-sig"))
+
+
+def verify(root, name):
+    record = next(m for m in MODELS if m["file"] == name)
+    path = root / name
+    if path.stat().st_size == record["size"]:
+        with path.open("rb") as f:
+            if hashlib.file_digest(f, "sha256").hexdigest() == record["sha256"]:
+                return path
+    raise ValueError(f"Bad model checksum for {name}")
+
+
+def prepare(root):
+    import onnx
+    if not (root / "sesr.onnx").exists():
+        model = onnx.load(verify(root, "source.onnx"))
+        # Fold the identity alias for the shared mean weights before DirectML import.
+        node = model.graph.node[0]
+        assert node.op_type == "Identity"
+        src, dst = node.input[0], node.output[0]
+        del model.graph.node[0]
+        for n in model.graph.node:
+            for i, x in enumerate(n.input):
+                if x == dst:
+                    n.input[i] = src
+        with (root / "sesr.onnx").open("xb") as stream:
+            stream.write(model.SerializeToString())
+    for entry in MODELS:
+        verify(root, entry["file"])
+    import speech, vision
+    if "DmlExecutionProvider" not in vision.ort.get_available_providers():
+        raise RuntimeError("DirectML is unavailable")
+    print("Verified speech and image models. DirectML provider available.")
+
+
+def main(root, action, *args):
+    root = Path(root).resolve(strict=True)
+    os.environ["LOCAL_AI_MODELS"] = str(root)
+    if action == "verify":
+        return prepare(root)
+    src, dst, *options = args
+    if action == "speech":
+        lang, ffmpeg = options
+        if lang not in ("de", "en", "tr", "it", "fr", "es"):
+            raise ValueError("Unknown language")
+        os.environ["LOCAL_AI_FFMPEG"] = str(Path(ffmpeg).resolve(strict=True))
+        for entry in MODELS:
+            if entry["file"].startswith("whisper-tiny/"):
+                verify(root, entry["file"])
+        import speech
+        speech.transcribe(src, lang, dst)
+    else:
+        verify(root, {"cutout":"u2netp.onnx","scale":"sesr.onnx","erase":"lama.onnx"}[action])
+        import vision
+        vision.process(action, src, dst, *options)
+
+
+if __name__ == "__main__":
+    main(*sys.argv[1:])
+'@
+        'tools/media/speech.py' = @'
+from pathlib import Path
+import sys, subprocess, os
+import numpy as np
+from windowsml.runtime import Runtime, ExecutionTargetKind, ExecutionTargetPreference, Tokenizer
+from windowsml.tasks import Tasks, AutomaticSpeechRecognitionMode, AutomaticSpeechRecognitionWaveformMetadata
+
+def transcribe(path, language='de', dest=None):
+    folder=Path(os.environ['LOCAL_AI_MODELS']) / 'whisper-tiny'
+    source=Path(path).resolve(strict=True)
+    if not source.is_file() or str(source).startswith('\\\\'): raise ValueError("Choose a local file.")
+    if dest and Path(dest).exists():raise FileExistsError(dest)
+    args=[os.environ['LOCAL_AI_FFMPEG'],'-nostdin','-v','error','-protocol_whitelist','file,pipe','-i',str(source),'-vn','-ar','16000','-ac','1','-f','s16le','pipe:1']
+    transcript=[]
+    with (Runtime() as rt,
+          rt.create_target(ExecutionTargetKind.GPU,ExecutionTargetPreference.PERFORMANCE) as gpu,
+          rt.create_cpu_target() as cpu,
+          rt.load_model(str(folder)) as weights,
+          Tokenizer.from_file(str(folder/'tokenizer.json')) as tokenizer,
+          Tasks(rt) as tasks,
+          tasks.create_automatic_speech_recognition_task(tokenizer) as asr,
+          asr.create_configuration() as config):
+        print(f"Windows ML | Whisper | {gpu.kind.name} | PID {os.getpid()}",flush=True)
+        config.set_model(gpu,weights)
+        config.language=language
+        config.mode=AutomaticSpeechRecognitionMode.TRANSCRIBE
+        config.validate()
+        with asr.create_session(config) as session, subprocess.Popen(args,stdout=subprocess.PIPE,creationflags=subprocess.CREATE_NO_WINDOW) as decoder:
+            try:
+                while block:=decoder.stdout.read(30*16000*2):
+                    if session.state.name=='RESET_REQUIRED':session.reset()
+                    samples=np.frombuffer(block,dtype='<i2').astype('float32').reshape(1,-1)/32768
+                    meta=AutomaticSpeechRecognitionWaveformMetadata(sample_rate=16000,valid_sample_count=samples.shape[1])
+                    with rt.tensor_from_numpy(samples,target=cpu) as audio, session.transcribe_waveform(audio,meta) as stream:
+                        for item in stream:
+                            if item.fragment: pass  # Drain the stream without logging user speech.
+                        result=stream.result
+                        result.raise_for_error()
+                        if result.finish_reason.name!='INPUT_COMPLETE':raise RuntimeError(result.finish_reason.name)
+                        transcript.append(result.transcript.strip())
+                        print()
+                if decoder.wait()!=0:raise RuntimeError("Audio decoding failed.")
+            finally:
+                if decoder.poll() is None:decoder.kill()
+    text="\n".join(transcript).strip()
+    if not text:raise RuntimeError('No speech recognized.')
+    if dest:
+        with open(dest,'x',encoding='utf-8') as f:f.write(text+'\n')
+    return text
+if __name__=='__main__':transcribe(*sys.argv[1:])
+'@
+        'tools/media/vision.py' = @'
+from pathlib import Path
+import sys, os
+import numpy as np
+from PIL import Image, ImageOps
+from devices import list_devices
+import onnxruntime as ort
+
+def compatible_lama(path):
+    # This particular LaMa export applies a square Fourier matrix to batches
+    # of column vectors. Use (A @ X.T).T to avoid rank-5 DirectML MatMul.
+    import onnx, hashlib
+    from onnx import helper as oh
+    data=path.read_bytes()
+    if hashlib.sha256(data).hexdigest()!='1faef5301d78db7dda502fe59966957ec4b79dd64e16f03ed96913c7a4eb68d6':
+        raise ValueError('Unexpected LaMa export')
+    model=onnx.load_from_string(data)
+    del data
+    nodes=[]
+    for i,n in enumerate(model.graph.node):
+        if n.op_type=='MatMul' and n.name.endswith(('MatMul_2','MatMul_3','MatMul_4','MatMul_5')):
+            a,x=n.input
+            p=f'dx{i}_'
+            nodes.extend([
+                oh.make_node('Shape',[x],[p+'shape']),
+                oh.make_node('Flatten',[x],[p+'flat'],axis=3),
+                oh.make_node('Gemm',[p+'flat',a],[p+'prod'],transB=1),
+                oh.make_node('Reshape',[p+'prod',p+'shape'],list(n.output))
+            ])
+        else:nodes.append(n)
+    del model.graph.node[:]
+    model.graph.node.extend(nodes)
+    return model.SerializeToString()
+
+from functools import lru_cache
+@lru_cache(maxsize=1)
+def load(net):
+    model=Path(os.environ['LOCAL_AI_MODELS'])/net
+    adapters=[d for d in list_devices() if "Microsoft Basic" not in d[1]]
+    if not adapters: raise RuntimeError("No hardware adapter found")
+    index,name,luid=max(adapters,key=lambda d: ("RTX" in d[1], "Radeon RX" in d[1], "Arc" in d[1]))
+    settings=ort.SessionOptions()
+    settings.log_severity_level=3
+    settings.enable_mem_pattern=False
+    settings.execution_mode=ort.ExecutionMode.ORT_SEQUENTIAL
+    if net!='lama.onnx':settings.add_session_config_entry("session.disable_cpu_ep_fallback","1")
+    model_session=ort.InferenceSession(compatible_lama(model) if net=='lama.onnx' else str(model),sess_options=settings,providers=[("DmlExecutionProvider",{"device_id":index})])
+    model_session.disable_fallback()
+    if model_session.get_providers()[0]!='DmlExecutionProvider':raise RuntimeError("No DirectML")
+    print(f"Windows ML ORT | DirectML | {name} | {luid} | PID {os.getpid()}",flush=True)
+    return model_session
+
+def infer(net,*arrays):
+    model_session=load(net)
+    feed={k.name:np.ascontiguousarray(a,np.float32) for k,a in zip(model_session.get_inputs(),arrays,strict=True)}
+    result=model_session.run([model_session.get_outputs()[0].name],feed)[0]
+    return result
+
+def process(op,path,dest=None,mask_path=None):
+    with Image.open(path) as image:
+        if image.width*image.height>16000000: raise ValueError("Use an image up to 16 MP")
+        original=ImageOps.exif_transpose(image)
+        rgb=original.convert('RGB')
+    if op=='cutout':
+        a=np.asarray(rgb.resize((320,320),Image.Resampling.LANCZOS),np.float32)
+        a=(a/max(1,float(a.max()))-[.485,.456,.406])/[.229,.224,.225]
+        y=infer('u2netp.onnx',a.transpose(2,0,1)[None])[0,0]
+        if not np.isfinite(y).all() or np.ptp(y)<1e-6: raise ValueError("Empty mask")
+        mask=Image.fromarray(np.uint8(255*(y-y.min())/np.ptp(y))).resize(rgb.size,Image.Resampling.LANCZOS)
+        rgb.putalpha(mask)
+        print("Mask range",mask.getextrema(),"coverage",round(float((np.asarray(mask)>128).mean()),3))
+        final=rgb
+    elif op=='scale':
+        w,h=rgb.size
+        final=Image.new('RGB',(2*w,2*h))
+        raw=np.pad(np.asarray(rgb),((16,256),(16,256),(0,0)),mode='edge')
+        for y in range(0,h,224):
+            for x in range(0,w,224):
+                crop=raw[y:y+256,x:x+256]
+                out=infer('sesr.onnx',crop.transpose(2,0,1)[None])[0]
+                if out.shape!=(3,512,512) or not np.isfinite(out).all():raise ValueError('Invalid output')
+                patch=out[:,32:32+min(224,w-x)*2,32:32+min(224,h-y)*2]
+                final.paste(Image.fromarray(np.uint8(patch.transpose(1,2,0).clip(0,255))),(x*2,y*2))
+        if 'A' in original.getbands():final.putalpha(original.getchannel('A').resize(final.size))
+        print("2x",rgb.size,final.size,"range",final.getextrema())
+    elif op=='erase':
+        if mask_path:
+            with Image.open(mask_path) as m:
+                if m.size!=rgb.size:raise ValueError("Mask size must match the image.")
+                mask=m.convert('L').point(lambda n:255 if n>127 else 0)
+        else:raise ValueError("Choose a black and white mask.")
+        if mask.getextrema()!=(0,255):raise ValueError("Mask must include black and white pixels.")
+        a=np.asarray(rgb.resize((512,512)),np.float32)/255
+        m=np.asarray(mask.resize((512,512),Image.Resampling.NEAREST),np.float32)/255
+        if m.max()==0: raise ValueError("Selection too small.")
+        out=infer('lama.onnx',a.transpose(2,0,1)[None],m[None,None])[0]
+        if not np.isfinite(out).all() or np.ptp(out)<2: raise ValueError('Invalid erase output')
+        reconstruction=Image.fromarray(np.uint8(out.transpose(1,2,0).clip(0,255))).resize(rgb.size)
+        final=Image.composite(reconstruction,rgb,mask)
+        if np.array_equal(np.asarray(final),np.asarray(rgb)): raise ValueError("No pixels changed")
+        if 'A' in original.getbands():final.putalpha(original.getchannel('A'))
+        print("LaMa",final.size,mask.getbbox())
+    else: raise ValueError("Use scale, erase or cutout")
+    if dest:
+        with open(dest,'xb') as f:final.save(f,format='PNG')
+if __name__=='__main__':
+    process(*sys.argv[1:])
+'@
+    }
+    foreach ($pair in $payload.GetEnumerator()) {
+        $path = Join-Path $Destination $pair.Key
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
+        if ($path.EndsWith('.png')) {
+            [IO.File]::WriteAllBytes($path, [Convert]::FromBase64String($pair.Value))
+        } else {
+            [IO.File]::WriteAllText($path,$pair.Value,[Text.UTF8Encoding]::new($false))
+        }
+    }
+}
+
+function Start-Setup {
+    if (!(Test-Path -LiteralPath $cache)) { [void][IO.Directory]::CreateDirectory($cache) }
+    $free=[IO.DriveInfo]::new([IO.Path]::GetPathRoot($cache)).AvailableFreeSpace
+    Write-Host ("Local free space: {0:N1} GiB" -f ($free/1GB))
+    if ($free -lt 1GB) { throw 'Less than 1 GiB available. Free some disk space before setup.' }
+    $summary=[ordered]@{}
+    if ([Environment]::OSVersion.Version.Build -lt 26100) {
+        Write-Host 'Windows AI client requires Windows 11 build 26100+. Recommended: stable Windows Update. Other models can still be attempted.'
+    }
+    Show-Plan
+    Write-Host "Selected: $($Models -join ', '). Downloads may require several GB per model."
+    Write-Host 'Selected features can install software via winget, NuGet and PyPI, download weights, register an app for your account and start a local model service. Review third-party terms before accepting.'
+    Approve 'Continue with the selected components?'
+    if ('PhiSilica' -in $Models) {
+        Invoke-JobStep 'Phi Silica' { Setup-Native }
+    }
+    if ('Phi3' -in $Models) {
+        Invoke-JobStep 'Phi-3 Mini' { Enable-LocalText; Invoke-Text 'Respond with one word: hello.' }
+    }
+    if ('Aion' -in $Models) {
+        Write-Host 'Aion preview terms: https://github.com/microsoft/Aion-Instruct-Preview-Sample/releases/tag/v1.1.0.2'
+        Write-Host 'ONNX alternative: https://huggingface.co/microsoft/Aion-1.0-Instruct-2.3B-ONNX-WebGPU'
+        $script:acceptedPreview=$AcceptAionLicense -or (!$Yes -and (Read-Host 'Type ACCEPT to accept the Aion preview terms, or Enter to skip the preview') -ceq 'ACCEPT')
+        if ($script:acceptedPreview) {
+            Invoke-JobStep 'Aion Preview' { Invoke-Aion 1 }
+        } else { $summary['Aion Preview']='Skipped: terms not accepted' }
+        if ($summary['Aion Preview'] -ne 'Passed' -or $Action -eq 'Full') {
+            Invoke-JobStep 'Aion WebGPU' { Invoke-AionWebGpu }
+        }
+    }
+    if ('Media' -in $Models) {
+        Invoke-JobStep 'Media' { Install-Media }
+    }
+    Write-Host 'SETUP RESULTS' -ForegroundColor Cyan
+    $summary.GetEnumerator() | Format-Table Name,Value -Wrap | Out-Host
+    if ($summary['Phi Silica'] -like 'Failed*') {
+        $build=[Environment]::OSVersion.Version.Build
+        Write-Host "Recommended channel: $(Get-ChannelAdvice $build)" -ForegroundColor Cyan
+        if ($build -lt 26100) {
+            Write-Host 'Install the stable Windows 11 feature update first. You can continue with the local alternatives.'
+            if (!$Yes -and (Read-Host 'Open Windows Update now? [y/N]') -eq 'y') { Start-Process 'ms-settings:windowsupdate' }
+        } else {
+            Write-Host 'Check Windows AI component availability, GPU drivers, free disk space and registration permissions. Restart after pending updates.'
+        }
+    }
+    if ($summary.Values -notcontains 'Passed') { throw 'No selected component passed. See the messages above.' }
+    if ($summary.Values -like 'Failed*') { Write-Warning 'Partial setup. Retry the affected component after checking its error.' }
+}
+
+
+function Start-Assistant {
+    switch ($Action) {
+        Plan { Show-Plan; return }
+        Check { Show-Checks; return }
+        Upgrade {
+            Show-Plan
+            Write-Host 'Install available stable feature updates first, restart if requested, then retry Setup.'
+            if ((Read-Host 'Open Windows Update? [Y/n]') -in @('','Y','Yes')) { Start-Process 'ms-settings:windowsupdate' }
+            if ((Read-Host 'Show optional preview channel instructions? [y/N]') -in @('y','yes')) { Start-ChannelHelper }
+        }
+        Channels { Start-ChannelHelper }
+        Apps { Start-Process 'ms-settings:appsfeatures' }
+        Setup { Start-Setup }
+        Full { $script:Models=@('PhiSilica','Phi3','Aion','Media');Start-Setup }
+        Open { Open-Native }
+        Ask {
+            if (!$Prompt) { $Prompt=Read-Host 'Question' }
+            if ($Backend -eq 'Windows') { Use-Native 'generate' $Prompt;return }
+            if ($Backend -eq 'Aion') { Start-AionText $Prompt;return }
+            if ($Backend -eq 'Ollama') { Enable-LocalText;Invoke-Text $Prompt;return }
+            if (Test-Registered) {
+                try { Use-Native 'generate' $Prompt;return } catch { Write-Warning $_.Exception.Message }
+            }
+            if (Test-Ollama) {
+                try { Invoke-Text $Prompt;return } catch { Write-Warning $_.Exception.Message }
+            }
+            Start-AionText $Prompt
+        }
+        OCR {
+            if (!$InputFile) { $InputFile=Read-Host 'Local image' }
+            $img=Get-Item -LiteralPath $InputFile
+            if ($img.PSIsContainer -or $img.FullName -notmatch '^[A-Za-z]:[\\/]') { throw 'Choose a local image.' }
+            Use-Native 'ocr' $img.FullName
+        }
+        Media {
+            $params=@{InputFile=$InputFile;OutputFile=$OutputFile;Mask=$Mask;Language=$Language}
+            if ($Tool) { $params.Action=$Tool }
+            & "$workspace/Media.ps1" @params
+        }
+    }
+}
+function Start-Menu {
+    do {
+        Write-Host 'PHI SILICA RTX APP   /   LOCAL AI' -ForegroundColor Cyan
+        Write-Host '  Enter  Auto setup: Phi Silica + Phi-3 + Aion'
+        Write-Host '  1  Check device               2  All models and media'
+        Write-Host '  3  Select components          4  Ask a question'
+        Write-Host '  5  Open Phi Silica            6  Speech and images'
+        Write-Host '  7  Windows Update             8  Optional preview channels'
+        Write-Host '  9  Local OCR                  Q  Quit'
+        $pick=Read-Host 'Choose'
+        if ($pick -eq 'q') { return }
+        if ($pick -notmatch '^[1-9]?$') { continue }
+        $Action=@('Setup','Check','Full','Setup','Ask','Open','Media','Upgrade','Channels','OCR')[[int]$pick]
+        $Models=@('PhiSilica','Phi3','Aion')
+        $Backend='Auto'
+        if ($pick -eq '3') {
+            $typed=Read-Host 'Choose 1 Windows Phi Silica, 2 Phi-3, 3 Aion, 4 Media. Example: 1,3'
+            if ($typed -notmatch '^[1-4](\s*,\s*[1-4])*$') { continue }
+            $Models=@($typed.Split(',')|ForEach-Object { @('PhiSilica','Phi3','Aion','Media')[[int]$_-1] }|Select-Object -Unique)
+        }
+        if ($pick -eq '4') {
+            $n=Read-Host 'Enter for automatic, 1 Windows, 2 Phi-3, 3 Aion WebGPU'
+            if ($n -notmatch '^[123]?$') { continue }
+            $Backend=@('Auto','Windows','Ollama','Aion')[[int]$n]
+        }
+        try { Start-Assistant } catch { Write-Host $_.Exception.Message -ForegroundColor Yellow }
+    } while ($true)
+}
+if ($Action -eq 'Plan') { Show-Plan;return }
+if ($Action -eq 'Check' -and $PSVersionTable.PSVersion.Major -lt 7) { Show-Plan; Write-Host 'For a full read-only check, use PowerShell 7.';return }
+if ($env:OS -ne 'Windows_NT') { throw 'Windows is required.' }
+if ($Action -in @('Upgrade','Channels')) { Start-Assistant; return }
+if ($PSVersionTable.PSVersion -lt [version]'7.2') {
+    $shell=Find-Executable @('pwsh.exe',"$env:ProgramFiles\PowerShell\7\pwsh.exe")
+    if (!$shell) {
+        Approve 'Install Microsoft PowerShell 7 using winget?'
+        $w=Find-Executable @('winget.exe')
+        if (!$w){throw 'Windows Package Manager is missing. Update App Installer in Microsoft Store.'}
+        & $w install --id Microsoft.PowerShell --exact --source winget --accept-package-agreements --accept-source-agreements
+        $shell=Find-Executable @("$env:ProgramFiles\PowerShell\7\pwsh.exe",'pwsh.exe')
+    }
+    if (!$shell -or !$PSCommandPath) { throw 'Use the downloaded Start.ps1 in PowerShell 7.' }
+    $pass=@('-NoLogo','-NoProfile','-File',$PSCommandPath)
+    foreach($item in $PSBoundParameters.GetEnumerator()){
+        if($item.Value -is [switch]){if($item.Value){$pass+="-"+$item.Key}}
+        elseif ($item.Key -eq 'Models') { $pass+='-Components';$pass+=($item.Value -join ',') }
+        else { $pass+="-"+$item.Key;$pass+=[string]$item.Value }
+    }
+    & $shell @pass
+    if ($LASTEXITCODE) {throw 'PowerShell 7 returned a failure. See the component log above.'}
+    return
+}
+if ($Components) { $Models=$Components.Split(',');if ($Models | Where-Object {$_ -notin @('PhiSilica','Phi3','Aion','Media')}){throw 'Invalid component selection.'} }
+if ($Action -eq 'Check') { Show-Checks;return }
+if (!$IsWindows -or [Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'X64') { throw 'This build targets 64-bit Windows on Intel or AMD.' }
+$workspace=Join-Path $root ([guid]::NewGuid().ToString('N'))
+$script:acceptedPreview=$false
+$script:aionRelease='https://github.com/microsoft/Aion-Instruct-Preview-Sample/releases/download/v1.1.0.2'
+[void][IO.Directory]::CreateDirectory($workspace)
+[void][IO.Directory]::CreateDirectory($cache)
+$previous=$env:PHI_SILICA_APP_CACHE
+$env:PHI_SILICA_APP_CACHE=$cache
+$lock=[IO.File]::Open((Join-Path $root 'in-use.lock'),'OpenOrCreate','ReadWrite','None')
+try {
+    Expand-Sources $workspace
+    . "$workspace/tools/Install-Aion.ps1"
+    . "$workspace/tools/Install-Media.ps1"
+    if ($Action -eq 'Menu') { Start-Menu } else { Start-Assistant }
+} finally {
+    $env:PHI_SILICA_APP_CACHE=$previous
+    $lock.Dispose()
+    $full=[IO.Path]::GetFullPath($workspace)
+    if ([IO.Path]::GetDirectoryName($full) -eq $root -and [IO.Path]::GetFileName($full) -match '^[a-f0-9]{32}$') {
+        Remove-Item -LiteralPath $full -Recurse -Force
+    }
+}
+
+<#
+# PolyForm Noncommercial License 1.0.0
+
+<https://polyformproject.org/licenses/noncommercial/1.0.0>
+
+## Acceptance
+
+In order to get any license under these terms, you must agree to them as both strict obligations and conditions to all your licenses.
+
+## Copyright License
+
+The licensor grants you a copyright license for the software to do everything you might do with the software that would otherwise infringe the licensor's copyright in it for any permitted purpose.  However, you may only distribute the software according to [Distribution License](#distribution-license) and make changes or new works based on the software according to [Changes and New Works License](#changes-and-new-works-license).
+
+## Distribution License
+
+The licensor grants you an additional copyright license to distribute copies of the software.  Your license to distribute covers distributing the software with changes and new works permitted by [Changes and New Works License](#changes-and-new-works-license).
+
+## Notices
+
+You must ensure that anyone who gets a copy of any part of the software from you also gets a copy of these terms or the URL for them above, as well as copies of any plain-text lines beginning with `Required Notice:` that the licensor provided with the software.  For example:
+
+> Required Notice: Copyright Yoyodyne, Inc. (http://example.com)
+
+## Changes and New Works License
+
+The licensor grants you an additional copyright license to make changes and new works based on the software for any permitted purpose.
+
+## Patent License
+
+The licensor grants you a patent license for the software that covers patent claims the licensor can license, or becomes able to license, that you would infringe by using the software.
+
+## Noncommercial Purposes
+
+Any noncommercial purpose is a permitted purpose.
+
+## Personal Uses
+
+Personal use for research, experiment, and testing for the benefit of public knowledge, personal study, private entertainment, hobby projects, amateur pursuits, or religious observance, without any anticipated commercial application, is use for a permitted purpose.
+
+## Noncommercial Organizations
+
+Use by any charitable organization, educational institution, public research organization, public safety or health organization, environmental protection organization, or government institution is use for a permitted purpose regardless of the source of funding or obligations resulting from the funding.
+
+## Fair Use
+
+You may have "fair use" rights for the software under the law. These terms do not limit them.
+
+## No Other Rights
+
+These terms do not allow you to sublicense or transfer any of your licenses to anyone else, or prevent the licensor from granting licenses to anyone else.  These terms do not imply any other licenses.
+
+## Patent Defense
+
+If you make any written claim that the software infringes or contributes to infringement of any patent, your patent license for the software granted under these terms ends immediately. If your company makes such a claim, your patent license ends immediately for work on behalf of your company.
+
+## Violations
+
+The first time you are notified in writing that you have violated any of these terms, or done anything with the software not covered by your licenses, your licenses can nonetheless continue if you come into full compliance with these terms, and take practical steps to correct past violations, within 32 days of receiving notice.  Otherwise, all your licenses end immediately.
+
+## No Liability
+
+***As far as the law allows, the software comes as is, without any warranty or condition, and the licensor will not be liable to you for any damages arising out of these terms or the use or nature of the software, under any kind of legal claim.***
+
+## Definitions
+
+The **licensor** is the individual or entity offering these terms, and the **software** is the software the licensor makes available under these terms.
+
+**You** refers to the individual or entity agreeing to these terms.
+
+**Your company** is any legal entity, sole proprietorship, or other kind of organization that you work for, plus all organizations that have control over, are under the control of, or are under common control with that organization.  **Control** means ownership of substantially all the assets of an entity, or the power to direct its management and policies by vote, contract, or otherwise.  Control can be direct or indirect.
+
+**Your licenses** are all the licenses granted to you for the software under these terms.
+
+**Use** means anything you do with the software requiring one of your licenses.
+
+#>
