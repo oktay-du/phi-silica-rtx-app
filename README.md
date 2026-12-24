@@ -13,12 +13,12 @@ Check Windows for missing AI components, restore what is available and test **Ph
 Open PowerShell on Windows x64, paste this line and press **Enter**. It downloads [Start.ps1](Start.ps1) to a temporary file, verifies its SHA-256 hash and launches the menu. Start as a regular user.
 
 ```powershell
-$app = Join-Path $env:TEMP "$([guid]::NewGuid()).ps1"; iwr -UseBasicParsing 'https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.2/Start.ps1' -OutFile $app -ErrorAction Stop; if ((Get-FileHash $app).Hash -eq 'EA2F19AB87CFB055BCE80CE0736FED9A2EFE60070412E628763389274A247ED9') { & $app } else { throw 'Download verification failed' }
+$app = Join-Path $env:TEMP "$([guid]::NewGuid()).ps1"; iwr -UseBasicParsing 'https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.3/Start.ps1' -OutFile $app -ErrorAction Stop; if ((Get-FileHash $app).Hash -eq '4C648EFE46D4518177B853E24989780755FA7BB9986A0A5D44EBF285C90E37BE') { & $app } else { throw 'Download verification failed' }
 ```
 
 ### 2. Download Start.ps1
 
-[**Download Start.ps1**](https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.2/Start.ps1) · [Read the script](Start.ps1) · [License](LICENSE)
+[**Download Start.ps1**](https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.3/Start.ps1) · [Read the script](Start.ps1) · [License](LICENSE)
 
 To keep a local copy, download the file once. Open PowerShell in the download folder and run:
 
@@ -33,6 +33,10 @@ Start as the **Windows user who will use the models**. Press **Enter** for all t
 **Before confirming setup**, review the [Microsoft Aion preview license](https://github.com/microsoft/Aion-Instruct-Preview-Sample/blob/main/docs/Aion-Instruct-Preview-Pre-Release-EULA.docx). The preview is limited to Windows application development and testing. When Aion is selected, **Enter** or **Y** confirms setup **and accepts the preview terms**. **S** skips the preview and uses the WebGPU alternative. **N** cancels before model installation. With unattended setup, `-Yes` alone skips the preview. Add `-AcceptAionLicense` only after reviewing and accepting the terms.
 
 ## What Windows setup checks
+
+**Use your signed-in desktop for package registration.** A remote service session can receive 0x80070005 while initializing Windows package management. Retry from the signed-in desktop. If the Windows API instead returns `CapabilityMissing`, examine the app's registered [systemAIModels capability](https://learn.microsoft.com/en-us/windows/apps/dev-tools/winapp-cli/guides/electron-js-phi-silica) and device eligibility. Setup reports the API state separately from registration.
+
+The [Microsoft Aion preview sample](https://github.com/microsoft/Aion-Instruct-Preview-Sample) lists specific Copilot+ processors for native inference. If the preview returns `EngineErrorEpDeviceUnavailable`, installing the framework alone cannot make it generate. The local WebGPU check is reported separately.
 
 If Windows reports **0x80073CFF**, it refused registration of the native Phi Silica test package. Check [Developer Mode](https://learn.microsoft.com/en-us/windows/apps/get-started/enable-your-device-for-development), follow any restart prompt, and retry Phi Silica. The tool leaves Developer Mode, device discovery and remote debugging under the device owner's control.
 

@@ -1,5 +1,5 @@
 #Requires -Version 5.1
-# Phi Silica RTX App 1.2.2 | PolyForm Noncommercial 1.0.0
+# Phi Silica RTX App 1.2.3 | PolyForm Noncommercial 1.0.0
 [CmdletBinding()]
 param(
  [ValidateSet('Menu','Check','Setup','Full','Ask','Open','Media','Plan','Upgrade','Channels','OCR','Apps','Verify','Test','Settings','MachineRepair')][string]$Action='Menu',
@@ -224,6 +224,9 @@ function Setup-Native {
         catch {
             if ($_.Exception.Message -match '0x80073CFF') {
                 throw '0x80073CFF: Windows blocked test package registration. Review Developer Mode under Settings > System > For developers, restart if pending and retry Phi Silica setup. Managed devices may require IT approval.'
+            }
+            if ($_.Exception.Message -match '0x80070005') {
+                throw '0x80070005: Windows denied package registration. Run Setup from the signed-in desktop. If access remains blocked, check app deployment policy.'
             }
             throw "Windows could not register the test bridge. Check Developer Mode or device policy. $($_.Exception.Message)"
         }
@@ -955,7 +958,7 @@ iVBORw0KGgoAAAANSUhEUgAAAJYAAACWCAIAAACzY+a1AAABqElEQVR4nO3UsU0DQRRFUZdACLFzIhqg
 <configuration>
   <packageSources>
     <clear />
-    <add key="verified-aion" value="../../package-cache" />
+    <add key="verified-aion" value="../../../package-cache" />
     <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
   </packageSources>
 </configuration>
@@ -1133,7 +1136,11 @@ function Install-AionFramework {
     if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '^CN=Microsoft Corporation,') {
         throw 'The Aion MSIX did not pass Microsoft signature verification.'
     }
-    Add-AppxPackage -Path $msix
+    try { Add-AppxPackage -Path $msix -ErrorAction Stop }
+    catch {
+        if ($_.Exception.Message -match '0x80070005') { throw 'Aion registration denied (0x80070005). Retry from the signed-in Windows desktop and check app deployment policy.' }
+        throw
+    }
 }
 
 function Invoke-Aion {
@@ -1162,6 +1169,8 @@ function Invoke-Aion {
     $exe = Join-Path $PSScriptRoot 'AionSmoke/bin/Release/net10.0-windows10.0.26100.0/win-x64/AionSmoke.exe'
     if ($Attempt -le 2 -or !(Test-Path -LiteralPath $exe)) {
         $nugetConfig = Join-Path $PSScriptRoot 'AionSmoke/NuGet.Config'
+        $resolved=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot 'AionSmoke/../../../package-cache'))
+        if ($resolved.TrimEnd([char]92) -ne [IO.Path]::GetFullPath($cache).TrimEnd([char]92)) { throw 'Unexpected Aion SDK cache directory.' }
         Invoke-LocalProcess $dotnet @('restore',$project,'--configfile',$nugetConfig) -Timeout 300
         $buildArgs = @('build',$project,'-c','Release','--nologo','--no-restore')
         if ($Attempt -eq 2) { $buildArgs += '--no-incremental' }
@@ -1179,7 +1188,7 @@ function Invoke-Aion {
     $result = Get-Content -LiteralPath $resultPath -Raw | ConvertFrom-Json
     if (!$result.passed) {
         if ($result.detail -match 'EngineErrorEpDeviceUnavailable') {
-            throw "Aion inference: $($result.status). Execution provider device unavailable for the installed standalone framework."
+            throw "Aion inference: $($result.status). The Microsoft framework is registered but it has no compatible execution provider on this device (EngineErrorEpDeviceUnavailable)."
         }
         throw "Aion inference: $($result.status) $($result.detail)"
     }
@@ -1897,6 +1906,9 @@ function Get-ActivationEvidence($Checks) {
     if ($created -eq 'Ready' -and $outcome.Status -in @('Complete','Completed','Success','Ready') -and $outcome.Text -match '\b7\b') {
         return 'Phi Silica generated a verified response using the Windows API.'
     }
+    if ($initial -eq 'CapabilityMissing') {
+        throw 'CapabilityMissing: the Windows AI API denied access to this app. Verify that the current test package is registered with systemAIModels and that your build, driver and account qualify. After a pending restart, run Verify again.'
+    }
     if ($initial -match 'NotSupported|Unsupported') { throw "Windows AI returned $initial. Check Windows build, driver, supported hardware and model rollout." }
     if ($initial -eq 'DisabledByPolicy') { throw 'Windows reports the feature disabled by policy.' }
     $last=@($Checks | Where-Object { $_.Status -match '^0x|error|failed|unsupported|timeout|denied|blocked' }) | Select-Object -Last 1
@@ -1992,15 +2004,15 @@ function Test-LocalAI {
         if (!$answer.passed -or $answer.answer -notmatch '\bParis\b') {throw "Aion Preview returned no verified answer. $($answer.detail)"}
     }
     if ($summary['Aion Preview'] -ne 'Passed') {
-    Invoke-JobStep 'Aion WebGPU' {
-        $web=Join-Path $cache 'aion-webgpu'
-        $python=Join-Path $web 'venv/Scripts/python.exe'
-        if (!(Test-Path -LiteralPath $python)) {throw 'WebGPU runner is missing. Choose Aion in setup.'}
-        $reply=Join-Path $workspace ([guid]::NewGuid().ToString('N')+'.json')
-        Invoke-LocalProcess $python @('-I','-B','-X','utf8',"$workspace/tools/AionWebGpu.py","$web/model",$reply) -Timeout 240
-        $answer=Get-Content -Raw -LiteralPath $reply | ConvertFrom-Json
-        if (!$answer.passed -or !$answer.answer) { throw "Aion WebGPU failed: $($answer.detail)" }
-    }
+        Invoke-JobStep 'Aion WebGPU' {
+            $web=Join-Path $cache 'aion-webgpu'
+            $python=Join-Path $web 'venv/Scripts/python.exe'
+            if (!(Test-Path -LiteralPath $python)) {throw 'WebGPU runner is missing. Choose Aion in setup.'}
+            $reply=Join-Path $workspace ([guid]::NewGuid().ToString('N')+'.json')
+            Invoke-LocalProcess $python @('-I','-B','-X','utf8',"$workspace/tools/AionWebGpu.py","$web/model",$reply) -Timeout 240
+            $answer=Get-Content -Raw -LiteralPath $reply | ConvertFrom-Json
+            if (!$answer.passed -or !$answer.answer) { throw "Aion WebGPU failed: $($answer.detail)" }
+        }
     }
     Show-Availability $summary 'VERIFY'
 }
