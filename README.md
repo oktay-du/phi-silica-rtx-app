@@ -4,15 +4,27 @@
 
 ## Quick start
 
+### 1. Start directly from a URL
+
+Open PowerShell on Windows x64, paste this line and press **Enter**. It downloads [Start.ps1](Start.ps1) to a temporary file, verifies its SHA-256 hash and launches the menu. Start as a regular user.
+
+```powershell
+$app = Join-Path $env:TEMP "$([guid]::NewGuid()).ps1"; iwr -UseBasicParsing 'https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.0.0/Start.ps1' -OutFile $app -ErrorAction Stop; if ((Get-FileHash $app).Hash -eq 'D79E074B1AAC35AD733548E22520DB53971CF275A29CFD9737ADDC49C5653741') { & $app } else { throw 'Download verification failed' }
+```
+
+### 2. Download Start.ps1
+
 [**Download Start.ps1**](https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.0.0/Start.ps1) · [Read the script](Start.ps1) · [License](LICENSE)
 
-On a Windows x64 PC, download the file, open PowerShell in its folder and run:
+To keep a local copy, download the file once. Open PowerShell in the download folder and run:
 
 ```powershell
 .\Start.ps1
 ```
 
-Press **Enter** for setup. Review the selection and confirm the downloads. Choose **2** for the full setup or **3** to install individual features. Start as a regular user. Windows can request approval for individual packages. PowerShell 7.2+ is used for installation. The downloaded file can offer to install it via winget.
+### First launch
+
+Both options open the same menu. Press **Enter** for setup, **2** for the full setup or **3** to select individual features. Review the selection and confirm the downloads. The app can offer to install PowerShell 7 via winget if needed. Windows may request approval for individual packages.
 
 | Feature | What gets tested | When it cannot run |
 | --- | --- | --- |
