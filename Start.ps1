@@ -1,10 +1,10 @@
 #Requires -Version 5.1
-# Phi Silica RTX App 1.2.4 | PolyForm Noncommercial 1.0.0
+# Phi Silica RTX App 1.2.5 | PolyForm Noncommercial 1.0.0
 [CmdletBinding()]
 param(
- [ValidateSet('Menu','Check','Setup','Full','Ask','Open','Media','Plan','Upgrade','Channels','OCR','Apps','Verify','Test','Settings','RestoreApps','MachineRepair')][string]$Action='Menu',
+ [ValidateSet('Menu','Check','Prereqs','Setup','Full','Ask','Open','Media','Plan','Upgrade','Channels','OCR','Apps','Verify','Test','Settings','RestoreApps','MachineRepair')][string]$Action='Menu',
  [ValidateSet('Auto','Windows','Phi3','Phi4','Ollama','Aion')][string]$Backend='Auto',
- [ValidateSet('PhiSilica','Phi3','Aion','Media','Phi4','PowerToys','AIDevGallery','FoundryLocal','Ollama','Copilot')][string[]]$Models=@('PhiSilica','Phi3','Aion'),
+ [ValidateSet('PhiSilica','Phi3','Aion','Media','Phi4','PowerToys','AIDevGallery','FoundryLocal','Ollama','Copilot','FoundryJS')][string[]]$Models=@('PhiSilica','Phi3','Aion'),
  [switch]$AcceptAionLicense,
  [string]$Prompt,
  [string]$InputFile, [string]$OutputFile, [string]$Mask,
@@ -272,9 +272,10 @@ function Show-Plan {
 }
 function Show-Checks {
     if ($IsWindows) {
+        $eps=Get-WinMLPackages;foreach($ep in 'NVIDIA.TRT-RTX','Intel.OpenVINO','ONNX.WebGPU'){Write-Host "$ep installed: $(if ($eps[$ep]){$eps[$ep]}else{'not detected'})"}
         $needs=@(Get-SetupNeeds)
         Write-Host ("Shared prerequisites missing: "+$(if ($needs.Count){$needs -join ', '}else{'none'}))
-        foreach ($name in 'PowerToys','AIDevGallery','FoundryLocal','Ollama','Copilot') {
+        foreach ($name in 'PowerToys','AIDevGallery','FoundryLocal','Ollama','Copilot','FoundryJS') {
             try { Write-Host "$name registered or available: $(Test-OptionalTool $name)" }
             catch {Write-Warning "$name detection: $($_.Exception.Message)"}
         }
@@ -479,6 +480,162 @@ try {
     ]
   }
 }
+'@
+        'tools/Providers/Providers.csproj' = @'
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <PlatformTarget>x64</PlatformTarget>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <PublishSingleFile>false</PublishSingleFile>
+    <SelfContained>false</SelfContained>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Windows.AI.MachineLearning" Version="[2.1.1]" />
+  </ItemGroup>
+</Project>
+'@
+        'tools/Providers/Program.cs' = @'
+using Microsoft.Windows.AI.MachineLearning;
+
+string[] requested = ["NvTensorRTRTXExecutionProvider", "OpenVINOExecutionProvider", "WebGpuExecutionProvider"];
+var catalog = ExecutionProviderCatalog.GetDefault().FindAllProviders();
+int issues = 0;
+foreach (string name in requested)
+{
+    var provider = catalog.Where(p => p.Name == name)
+        .OrderByDescending(p => p.Certification == ExecutionProviderCertification.Certified)
+        .ThenByDescending(p => p.ReadyState == ExecutionProviderReadyState.Ready)
+        .FirstOrDefault();
+    if (provider is null)
+    {
+        Console.WriteLine($"{name}: not offered on this system");
+        continue;
+    }
+    try
+    {
+        if (provider.ReadyState != ExecutionProviderReadyState.Ready)
+        {
+            Console.WriteLine($"{name}: {provider.ReadyState} / preparing through Windows ML...");
+            var result = await provider.EnsureReadyAsync();
+            if (result.Status != ExecutionProviderReadyResultState.Success)
+                throw new InvalidOperationException($"{result.Status}: {result.DiagnosticText}");
+        }
+        if (provider.ReadyState != ExecutionProviderReadyState.Ready)
+            throw new InvalidOperationException($"Windows ML reported {provider.ReadyState}");
+        Console.WriteLine($"{name}: ready ({provider.Certification})");
+    }
+    catch (Exception ex)
+    {
+        Console.WriteLine($"{name}: {ex.Message}");
+        issues++;
+    }
+}
+return issues == 0 ? 0 : 1;
+'@
+        'tools/FoundryJs/package.json' = @'
+{"name":"windows-ai-local-client","private":true,"type":"module","dependencies":{"foundry-local-sdk":"2.5.0","openai":"7.82.1"}}
+'@
+        'tools/FoundryJs/package-lock.json' = @'
+{
+  "name": "windows-ai-local-client",
+  "lockfileVersion": 3,
+  "requires": true,
+  "packages": {
+    "": {
+      "name": "windows-ai-local-client",
+      "dependencies": {
+        "foundry-local-sdk": "2.5.0",
+        "openai": "7.82.1"
+      }
+    },
+    "node_modules/adm-zip": {
+      "version": "0.6.1",
+      "resolved": "https://registry.npmjs.org/adm-zip/-/adm-zip-0.6.1.tgz",
+      "integrity": "sha512-Xwrja8nx9e5o2N1my4DsKCeKpdrnACyr1wtbPxBDgGzKzKyE9kRtBFA8mWldI+RVlD7CBZNWY/wQ2+ydwOR6kQ==",
+      "license": "MIT",
+      "engines": {
+        "node": ">=14.0"
+      }
+    },
+    "node_modules/foundry-local-sdk": {
+      "version": "2.5.0",
+      "resolved": "https://registry.npmjs.org/foundry-local-sdk/-/foundry-local-sdk-2.5.0.tgz",
+      "integrity": "sha512-SPGscA5zk1usQZYOD5/662he/v7bZvYsHdg0oXjdPd+h+IwaD696C0Stry1SZUOb1tZVa1UFIvZJRivFbioiOw==",
+      "hasInstallScript": true,
+      "license": "MIT",
+      "dependencies": {
+        "adm-zip": "^0.6.0",
+        "node-addon-api": "^8.2.2"
+      },
+      "engines": {
+        "node": ">=20"
+      }
+    },
+    "node_modules/node-addon-api": {
+      "version": "8.9.2",
+      "resolved": "https://registry.npmjs.org/node-addon-api/-/node-addon-api-8.9.2.tgz",
+      "integrity": "sha512-VijLXbi3UACN69I0JVXJsX4tjACjNoQDgv2gTF6sx2wWEi8tkSg2eX8p5gSIFi8z2+DL3oHmY6OyKce38SDolg==",
+      "license": "MIT",
+      "engines": {
+        "node": "^18 || ^20 || >= 21"
+      }
+    },
+    "node_modules/openai": {
+      "version": "7.82.1",
+      "resolved": "https://registry.npmjs.org/openai/-/openai-7.82.1.tgz",
+      "integrity": "sha512-wp8iUrN4FgrT591fiB1LRBJ8DA30R3cO2CfCpBoARePYtbtVz4u3jTTqY7q5FRdC2w/ZK8fpRPDBn2ZhjfOEtA==",
+      "license": "Apache-2.0",
+      "engines": {
+        "node": ">=22.0.0"
+      },
+      "peerDependencies": {
+        "@aws-sdk/credential-provider-node": ">=3.972.0 <4",
+        "@smithy/hash-node": ">=4.3.0 <5",
+        "@smithy/signature-v4": ">=5.4.0 <6",
+        "google-auth-library": ">=9.15.1 <12",
+        "undici": ">=5 <9",
+        "ws": "^8.21.0",
+        "zod": "^3.25 || ^4.0"
+      },
+      "peerDependenciesMeta": {
+        "@aws-sdk/credential-provider-node": {
+          "optional": true
+        },
+        "@smithy/hash-node": {
+          "optional": true
+        },
+        "@smithy/signature-v4": {
+          "optional": true
+        },
+        "google-auth-library": {
+          "optional": true
+        },
+        "undici": {
+          "optional": true
+        },
+        "ws": {
+          "optional": true
+        },
+        "zod": {
+          "optional": true
+        }
+      }
+    }
+  }
+}
+'@
+        'tools/FoundryJs/health.mjs' = @'
+import { FoundryLocalManager } from "foundry-local-sdk";
+import OpenAI from "openai";
+const manager = FoundryLocalManager.create({ appName: "windows-ai-health-test" });
+if (typeof manager.getCatalog !== "function" || typeof OpenAI !== "function") {
+  throw new Error("Foundry Local or OpenAI client not available");
+}
+await manager.dispose?.();
+console.log("Local SDK loaded. No model or API key required.");
 '@
         'tools/PhiMini/files.json' = @'
 {"base": "https://huggingface.co/microsoft/Phi-3-mini-4k-instruct-onnx/resolve/5f5f794c1c23c9d5ee142af85df02a6cc52d6945/directml/directml-int4-awq-block-128/", "files": {"added_tokens.json": [306, "f8e5a880c6c563a126d9efacb654e105fc4b66f21e5a540f04436e9487a955fb"], "config.json": [919, "132bb3dca45e641008dce2ba8bbbf3fd877cf8b76a7c18919e0bae1ef13a20ce"], "genai_config.json": [1622, "6fd7debe68ca2ec0ae5b167f310ef073ef4775e0743a0db5c4836659e887060a"], "model.onnx": [2109332, "21e1c8ca461e8affb8344832c0cae22c9125cde31ca8b58e16f4b70cb840d4c6"], "model.onnx.data": [2131292928, "7a08116579987852a8287bef1a4c39441bb151cd25ddba202a6631deaa7b04c1"], "special_tokens_map.json": [599, "810adc6e6c6ef2f56c285ef930d243358a3a9f05e36a01c5a10bafc6fac4609b"], "tokenizer.json": [1937869, "072ab882d6c7192a42f78790945d16c064691321a73251a4b18f6a380f0fbe39"], "tokenizer.model": [499723, "9e556afd44213b6bd1be2b850ebbbd98f5481437a8021afaf58ee7fb1818d347"], "tokenizer_config.json": [3441, "32f66c2bab499baaa8341819ad9a13342f957501ce1e989bcb90853a01336cc0"]}}
@@ -2228,7 +2385,7 @@ function Show-Availability($State,[string]$Kind='SETUP') {
     if ($script:windowsAfter) {
         Write-Host "AI settings page: $($script:windowsAfter.SettingsVisible)   /   CoreAI: $($script:windowsAfter.Core)   /   Restart pending: $($script:windowsAfter.Restart)"
     }
-    foreach ($toolName in 'PowerToys','AIDevGallery','FoundryLocal','Ollama CLI','Copilot') {
+    foreach ($toolName in 'PowerToys','AIDevGallery','FoundryLocal','Ollama CLI','Copilot','FoundryJS') {
         if ($State.Contains($toolName)) {Write-Host "$toolName installation: $($State[$toolName])"}
     }
     if ($State.Contains('Media')) { Write-Host "Optional media: $($State['Media'])" }
@@ -2523,7 +2680,7 @@ function Start-Setup {
             Invoke-JobStep 'Aion WebGPU' { Invoke-AionWebGpu }
         }
     }
-    foreach ($optional in 'PowerToys','AIDevGallery','FoundryLocal','Ollama','Copilot') {
+    foreach ($optional in 'PowerToys','AIDevGallery','FoundryLocal','Ollama','Copilot','FoundryJS') {
         if ($optional -notin $Models) {continue}
         if ($optional -in 'AIDevGallery','Copilot' -and (Get-AIInventory).Managed) {
             $summary[$optional]='Skipped: managed device. Ask your administrator.'
@@ -2571,6 +2728,7 @@ function Start-Assistant {
         }
         Channels { Start-ChannelHelper }
         Apps { Start-Process 'ms-settings:appsfeatures' }
+        Prereqs {Initialize-SetupTools;return}
         Setup { Start-Setup }
         Full { $script:Models=@('PhiSilica','Phi3','Aion','Media');Start-Setup }
         Open { if ($Backend -in 'Aion','Phi3','Phi4','Ollama') { Open-TestWindow } else { Open-Native } }
@@ -2603,7 +2761,81 @@ function Start-Assistant {
         }
     }
 }
+function Get-WinMLPackages {
+    $matchesByName=@{}
+    foreach ($p in @(Get-AppxPackage -Name '*WinML*' -PackageTypeFilter Main,Framework,Optional -ErrorAction Stop)) {
+        if ($p.IsResourcePackage -or $p.Status -ne 'Ok' -or $p.PublisherId -ne '8wekyb3d8bbwe') {continue}
+        if ($p.Name -match '^Microsoft\.WinML\.(NVIDIA\.TRT-RTX|Intel\.OpenVINO|ONNX\.WebGPU)\.EP\.\d+$') {
+            $matchesByName[$Matches[1]]=$p.Version
+        }
+    }
+    return $matchesByName
+}
+function Initialize-WinMLProviders {
+    if ($script:providersChecked) {return}
+    if ([Environment]::OSVersion.Version.Build -lt 26100) {Write-Warning 'Windows ML needs a compatible Windows 11 build.';return}
+    $inventory=Get-WinMLPackages
+    $missing=@('NVIDIA.TRT-RTX','Intel.OpenVINO','ONNX.WebGPU'|Where-Object {!$inventory.ContainsKey($_)})
+    if ($missing.Count) {
+        Write-Host "Not registered: $($missing -join ', '). Windows ML will determine compatibility."
+        Approve 'Prepare the supported Windows ML providers? Windows may download runtime packages.'
+    }
+    $dotnet=Find-Executable @("$env:ProgramFiles\dotnet\dotnet.exe",'dotnet.exe')
+    if (!$dotnet) {throw 'Windows ML provider preparation requires .NET 10.'}
+    $out=Join-Path $workspace 'provider-client'
+    Invoke-LocalProcess $dotnet @('build',"$workspace/tools/Providers/Providers.csproj",'-c','Release','--nologo','--configfile',"$workspace/src/NuGet.Config",'-o',$out) -Timeout 360
+    Invoke-LocalProcess "$out/Providers.exe" @() -Timeout 600
+    $script:providersChecked=$true
+}
+function Get-NodeTools {
+    $node=Find-Executable @("$env:ProgramFiles\nodejs\node.exe",'node.exe')
+    if (!$node) {return}
+    $cli=Join-Path (Split-Path $node) 'node_modules/npm/bin/npm-cli.js'
+    if (!(Test-Path -LiteralPath $cli -PathType Leaf)) {return}
+    $v=& $node -p 'process.versions.node'
+    if ($LASTEXITCODE -or [version]$v -lt [version]'22.19.0') {return}
+    [pscustomobject]@{Node=$node;Cli=$cli}
+}
+function Get-FoundryProject {
+    Join-Path $root 'foundry-js/2.5.0-7.82.1'
+}
+function Test-FoundryProject {
+    $dir=Get-FoundryProject
+    $tools=Get-NodeTools
+    if (!$tools -or !(Test-Path -LiteralPath "$dir/health.mjs")) {return $false}
+    if ((Get-FileHash "$dir/health.mjs").Hash -ne (Get-FileHash "$workspace/tools/FoundryJs/health.mjs").Hash) {return $false}
+    try {Invoke-LocalProcess $tools.Node @("$dir/health.mjs") -Timeout 60;return $true}
+    catch {return $false}
+}
+function Install-FoundryProject {
+    if (Test-FoundryProject) {Write-Host 'Local SDK and OpenAI client verified.';return}
+    $tools=Get-NodeTools
+    if (!$tools) {throw 'Node.js 22.19+ with npm is required.'}
+    $dir=Get-FoundryProject
+    $src=Join-Path $workspace 'tools/FoundryJs'
+    [void][IO.Directory]::CreateDirectory($dir)
+    foreach ($file in 'package.json','package-lock.json') {
+        $dst=Join-Path $dir $file
+        if ((Test-Path $dst) -and [IO.File]::ReadAllText($dst).Trim().Replace("`r`n","`n") -cne [IO.File]::ReadAllText("$src/$file").Trim().Replace("`r`n","`n")) {
+            throw 'Local package definition changed. Keep your copy and move the project aside before retrying.'
+        }
+        if (!(Test-Path $dst)) {Copy-Item -LiteralPath "$src/$file" -Destination $dst}
+    }
+    $setup=Join-Path $dir 'node_modules/foundry-local-sdk/script/install-native.cjs'
+    if (Test-Path "$dir/node_modules") {
+        Copy-Item -LiteralPath "$src/health.mjs" -Destination $dir -Force
+        if (Test-FoundryProject) {Write-Host "Verified existing npm project: $dir";return}
+        throw 'An incomplete SDK folder is present. Move the project aside before retrying.'
+    }
+    Invoke-LocalProcess $tools.Node @('--use-system-ca',$tools.Cli,'ci','--prefix',$dir,'--strict-ssl','--ignore-scripts','--no-fund','--no-audit','--registry=https://registry.npmjs.org') -Timeout 600
+    Invoke-LocalProcess $tools.Node @('--use-system-ca',$setup) -Timeout 900
+    Copy-Item -LiteralPath "$src/health.mjs" -Destination $dir -Force
+    if (!(Test-FoundryProject)) {throw 'Native Foundry SDK or OpenAI client failed the local test.'}
+    Write-Host "Local npm project: $dir"
+}
+
 function Get-SetupNeeds {
+    if (!(Get-NodeTools)) {'OpenJS.NodeJS.LTS'}
     if (!(Find-Executable @('winget.exe',"$env:LOCALAPPDATA\Microsoft\WindowsApps\winget.exe"))) {'Microsoft.AppInstaller'}
     $webview=@("${env:ProgramFiles(x86)}\Microsoft\EdgeWebView\Application","$env:ProgramFiles\Microsoft\EdgeWebView\Application","$env:LOCALAPPDATA\Microsoft\EdgeWebView\Application")
     if (!($webview | Where-Object { Test-Path -Path "$_\*\msedgewebview2.exe" -PathType Leaf })) {'Microsoft.EdgeWebView2Runtime'}
@@ -2626,7 +2858,7 @@ function Get-SetupNeeds {
     if (!(Test-AIRegistration 'Microsoft.WindowsStore')) {Write-Warning 'Microsoft Store is missing. Restore the Store in Windows for Gallery installation.'}
 }
 function Initialize-SetupTools {
-    if ($script:toolsReady) {return}
+    if ($script:toolsReady -and $script:providersChecked) {return}
     Write-Host 'Checking common tools for all components, including optional apps and Foundry Local...' -ForegroundColor Cyan
     $missing=@(Get-SetupNeeds)
     if ($missing.Count) {
@@ -2643,6 +2875,7 @@ function Initialize-SetupTools {
         }
         $missing=@(Get-SetupNeeds)
     }
+    try { Initialize-WinMLProviders } catch { Write-Warning "Windows ML provider check: $($_.Exception.Message)" }
     $script:toolsReady=!$missing.Count
     if ($missing.Count) {Write-Warning "Still missing: $($missing -join ', '). Other components remain selectable."}
     else {Write-Host 'Shared tools ready. Frameworks bundled by apps are resolved by their installer.' -ForegroundColor Green}
@@ -2658,6 +2891,7 @@ function Test-OptionalTool([string]$Name) {
         }
         Copilot {return (Test-AIRegistration 'Microsoft.Copilot')}
         AIDevGallery {return [bool](Get-AppxPackage -Name Microsoft.AIDevGallery -ErrorAction Stop | Where-Object { $_.PackageFamilyName -eq 'Microsoft.AIDevGallery_8wekyb3d8bbwe' -and $_.Status -eq 'Ok' })}
+        FoundryJS {return (Test-FoundryProject)}
         FoundryLocal {return [bool](Find-Executable @('foundry.exe',"$env:LOCALAPPDATA\Microsoft\WindowsApps\foundry.exe"))}
         Ollama {return [bool](Find-Ollama)}
         default {throw 'Unknown optional tool.'}
@@ -2667,6 +2901,7 @@ function Install-OptionalTool([string]$Name) {
     if (Test-OptionalTool $Name) {Write-Host "$Name already installed.";return}
     switch ($Name) {
         PowerToys {Install-WingetPackage 'Microsoft.PowerToys'}
+        FoundryJS {Install-FoundryProject}
         FoundryLocal {Install-WingetPackage 'Microsoft.FoundryLocal'}
         Ollama {Install-WingetPackage 'Ollama.Ollama'}
         Copilot {Install-StoreProduct -Id (Get-AIStoreApps)['Microsoft.Copilot'] -Name 'Microsoft.Copilot'}
@@ -2676,12 +2911,12 @@ function Install-OptionalTool([string]$Name) {
     if (!(Test-OptionalTool $Name)) {throw "$Name registration not confirmed. Check the installer or sign in again."}
 }
 function Select-SetupItems {
-    $names=@('PhiSilica','Phi3','Aion','Phi4','PowerToys','AIDevGallery','FoundryLocal','Ollama','Media','Copilot')
+    $names=@('PhiSilica','Phi3','Aion','Phi4','PowerToys','AIDevGallery','FoundryLocal','Ollama','Media','Copilot','FoundryJS')
     Write-Host 'Select any combination by number. Only your selection will be set up.' -ForegroundColor Cyan
     Write-Host '  [x] 1 Phi Silica (Windows)   [x] 2 Phi-3 Mini    [x] 3 Aion'
     Write-Host '  [ ] 4 Phi-4 Mini (3.44 GB)  [ ] 5 PowerToys     [ ] 6 AI Dev Gallery'
     Write-Host '  [ ] 7 Foundry Local CLI     [ ] 8 Ollama        [ ] 9 Media'
-    Write-Host '  [ ] 10 Microsoft Copilot (optional cloud app)'
+    Write-Host '  [ ] 10 Microsoft Copilot    [ ] 11 Foundry JS SDK + OpenAI client (local project)'
     Write-Host 'PowerToys: Advanced Paste can use Windows AI, Foundry Local or Ollama.'
     Write-Host 'Gallery: choose a compatible model inside a sample. No account or Visual Studio required to run the app.'
     Write-Host 'Provider apps are optional. Models for those providers are managed separately.'
@@ -2689,7 +2924,7 @@ function Select-SetupItems {
         $typed=(Read-Host 'Enter = 1,2,3   /   e.g. 2,4,5,6   /   B = back').Trim()
         if ($typed -eq 'b') {return}
         if (!$typed) {$typed='1,2,3'}
-    } until ($typed -match '^(10|[1-9])(\s*,\s*(10|[1-9]))*$')
+    } until ($typed -match '^(1[01]|[1-9])(\s*,\s*(1[01]|[1-9]))*$')
     $typed.Split(',')|ForEach-Object { $names[[int]$_-1] }|Select-Object -Unique
 }
 
@@ -2760,7 +2995,7 @@ if ($PSVersionTable.PSVersion -lt [version]'7.2') {
     if ($LASTEXITCODE) {throw 'PowerShell 7 returned a failure. See the component log above.'}
     return
 }
-if ($Components) { $Models=$Components.Split(',');if ($Models | Where-Object {$_ -notin @('PhiSilica','Phi3','Aion','Media','Phi4','PowerToys','AIDevGallery','FoundryLocal','Ollama','Copilot')}){throw 'Invalid component selection.'} }
+if ($Components) { $Models=$Components.Split(',');if ($Models | Where-Object {$_ -notin @('PhiSilica','Phi3','Aion','Media','Phi4','PowerToys','AIDevGallery','FoundryLocal','Ollama','Copilot','FoundryJS')}){throw 'Invalid component selection.'} }
 
 if (!$IsWindows -or [Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'X64') { throw 'This build targets 64-bit Windows on Intel or AMD.' }
 $workspace=Join-Path $root ([guid]::NewGuid().ToString('N'))

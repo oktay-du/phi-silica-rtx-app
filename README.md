@@ -10,7 +10,7 @@ Check Windows for missing AI components, restore what is available and test **Ph
 
 ### 1. Download Start.ps1
 
-[**Download Start.ps1**](https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.4/Start.ps1) · [Read the script](Start.ps1) · [License](LICENSE)
+[**Download Start.ps1**](https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.5/Start.ps1) · [Read the script](Start.ps1) · [License](LICENSE)
 
 To keep a local copy, download the file once. Open PowerShell in the download folder and run:
 
@@ -23,7 +23,7 @@ To keep a local copy, download the file once. Open PowerShell in the download fo
 Open PowerShell on Windows x64, paste this line and press **Enter**. It downloads [Start.ps1](Start.ps1) to a temporary file, verifies its SHA-256 hash and launches the menu. Start as a regular user.
 
 ```powershell
-$app = Join-Path $env:TEMP "$([guid]::NewGuid()).ps1"; iwr -UseBasicParsing 'https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.4/Start.ps1' -OutFile $app -ErrorAction Stop; if ((Get-FileHash $app).Hash -eq 'AE00A457C67495B4E0AEACEBA8A8E2A0E7988A2B261D31F75A2770372CD62FF4') { & $app } else { throw 'Download verification failed' }
+$app = Join-Path $env:TEMP "$([guid]::NewGuid()).ps1"; iwr -UseBasicParsing 'https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.5/Start.ps1' -OutFile $app -ErrorAction Stop; if ((Get-FileHash $app).Hash -eq 'BA4033A8B50FCFD9AA2EA8CED6165C9CA0AB4D21E5BCB02FBCD7BD98DBD486CD') { & $app } else { throw 'Download verification failed' }
 ```
 
 ### First launch
@@ -36,7 +36,7 @@ Start as the **Windows user who will use the models**. The interactive menu chec
 | 2. Phi-3 Mini (Windows ML) | 5. PowerToys · 6. AI Dev Gallery |
 | 3. Aion (preview or WebGPU) | 7. Foundry Local CLI · 8. Ollama · 9. Media · 10. Microsoft Copilot |
 
-For example, **2,4,5,6** installs the two Mini clients, PowerToys and AI Dev Gallery. This choice skips the Windows repair phase and the Aion preview. Dedicated model runtimes may need additional SDK packages on first use. The script checks WinGet, .NET 10 SDK, Python 3.11, Edge WebView2, Visual C++ x64, Windows App Runtime and Desktop VCLibs before selection. The small VCLibs package is also a prerequisite for Foundry Local. App-specific frameworks are resolved by the official installer. A missing Store or deployment service is reported separately. The prerequisites alone do not install the optional apps or weights. Use `-Action Check` to inspect the PC without setup.
+For example, **2,4,5,6** installs the two Mini clients, PowerToys and AI Dev Gallery. This choice skips the Windows repair phase and the Aion preview. Dedicated model runtimes may need additional SDK packages on first use. The script checks WinGet, Node.js LTS with npm (22.19+), .NET 10 SDK, Python 3.11, Edge WebView2, Visual C++ x64, Windows App Runtime and Desktop VCLibs before selection. The small VCLibs package is also a prerequisite for Foundry Local. App-specific frameworks are resolved by the official installer. A missing Store or deployment service is reported separately. The prerequisites alone do not install the optional apps or weights. Use `-Action Check` to inspect the PC without setup.
 
 [PowerToys Advanced Paste](https://learn.microsoft.com/windows/powertoys/advanced-paste) can use Phi Silica on compatible Windows systems. You can also select Foundry Local or Ollama as a provider in PowerToys. [Foundry Local](https://learn.microsoft.com/windows/ai/foundry-local/get-started) uses its own catalog and model cache. Choose a supported variant there, restart PowerToys and refresh the model list. [AI Dev Gallery](https://github.com/microsoft/ai-dev-gallery) lets you select supported models per sample. An account and Visual Studio are optional for trying the gallery. Additional downloads or developer tools can be necessary to run or export a sample. Neither app turns a local model into a system language model.
 
@@ -49,6 +49,14 @@ The [Microsoft Aion Hugging Face model](https://huggingface.co/microsoft/Aion-1.
 
 
 **Before confirming setup**, review the [Microsoft Aion preview license](https://github.com/microsoft/Aion-Instruct-Preview-Sample/blob/main/docs/Aion-Instruct-Preview-Pre-Release-EULA.docx). The preview is limited to Windows application development and testing. When Aion is selected, **Enter** or **Y** confirms setup **and accepts the preview terms**. **S** skips the preview and uses the WebGPU alternative. **N** cancels before model installation. With unattended setup, `-Yes` alone skips the preview. Add `-AcceptAionLicense` only after reviewing and accepting the terms.
+
+### Shared Windows ML providers
+
+Run `.\Start.ps1 -Action Prereqs` to prepare the shared tools without selecting apps. Menu startup does this before component selection. On Windows 11 build 26100+ the script builds a small .NET helper using Microsoft.Windows.AI.MachineLearning 2.1.1. [Windows ML](https://learn.microsoft.com/windows/ai/new-windows-ml/initialize-execution-providers) checks the device and prepares NVIDIA TensorRT-RTX, Intel OpenVINO and ONNX WebGPU when offered. This may download packages. Certified variants have priority. The Windows catalog can offer WebGPU as uncertified. Unavailable providers are reported separately. Check only lists installed packages. Provider readiness applies to the helper process. Model clients still select their own execution providers. This step does not activate Phi Silica or install the Foundry Local CLI.
+
+### Optional Node.js project (11)
+
+Choose **11** or `.\Start.ps1 -Action Setup -Components FoundryJS`. This creates an isolated local project in `%LOCALAPPDATA%\PhiSilicaRTXApp\foundry-js\2.5.0-7.82.1` with pinned versions of [foundry-local-sdk](https://learn.microsoft.com/azure/foundry-local/reference/reference-sdk-current) and [openai](https://github.com/openai/openai-node). The installer uses npm ci with an embedded lockfile and runs the SDK native installer separately. The health test loads both libraries without an API key, model download or cloud inference. Direct the OpenAI client to a local endpoint before sending content. Option 7 installs the independent Foundry Local CLI. The SDK can run without it.
 
 ## What Windows setup checks
 
