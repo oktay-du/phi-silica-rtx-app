@@ -8,17 +8,9 @@ Check Windows for missing AI components, restore what is available and test **Ph
 
 ## Quick start
 
-### 1. Start directly from a URL
+### 1. Download Start.ps1
 
-Open PowerShell on Windows x64, paste this line and press **Enter**. It downloads [Start.ps1](Start.ps1) to a temporary file, verifies its SHA-256 hash and launches the menu. Start as a regular user.
-
-```powershell
-$app = Join-Path $env:TEMP "$([guid]::NewGuid()).ps1"; iwr -UseBasicParsing 'https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.3/Start.ps1' -OutFile $app -ErrorAction Stop; if ((Get-FileHash $app).Hash -eq '4C648EFE46D4518177B853E24989780755FA7BB9986A0A5D44EBF285C90E37BE') { & $app } else { throw 'Download verification failed' }
-```
-
-### 2. Download Start.ps1
-
-[**Download Start.ps1**](https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.3/Start.ps1) · [Read the script](Start.ps1) · [License](LICENSE)
+[**Download Start.ps1**](https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.4/Start.ps1) · [Read the script](Start.ps1) · [License](LICENSE)
 
 To keep a local copy, download the file once. Open PowerShell in the download folder and run:
 
@@ -26,9 +18,35 @@ To keep a local copy, download the file once. Open PowerShell in the download fo
 .\Start.ps1
 ```
 
+### 2. Verify and start the pinned release
+
+Open PowerShell on Windows x64, paste this line and press **Enter**. It downloads [Start.ps1](Start.ps1) to a temporary file, verifies its SHA-256 hash and launches the menu. Start as a regular user.
+
+```powershell
+$app = Join-Path $env:TEMP "$([guid]::NewGuid()).ps1"; iwr -UseBasicParsing 'https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.4/Start.ps1' -OutFile $app -ErrorAction Stop; if ((Get-FileHash $app).Hash -eq 'AE00A457C67495B4E0AEACEBA8A8E2A0E7988A2B261D31F75A2770372CD62FF4') { & $app } else { throw 'Download verification failed' }
+```
+
 ### First launch
 
-Start as the **Windows user who will use the models**. Press **Enter** for all three models, **1** to inspect Windows first or **3** to choose individual components. PowerShell 7.2+ is used for installation. The starter can offer PowerShell 7 via winget. Package installers may request approval.
+Start as the **Windows user who will use the models**. The interactive menu checks shared requirements first. Review any missing packages before installation. Enter opens the selection. Press Enter again to keep the defaults or enter **only** the numbers you want. Type **B** to return. Use **1** in the main menu for diagnostics.
+
+| Default selection | Optional models and apps |
+| --- | --- |
+| 1. Phi Silica (Windows API) | 4. Phi-4 Mini Instruct (Windows ML) |
+| 2. Phi-3 Mini (Windows ML) | 5. PowerToys · 6. AI Dev Gallery |
+| 3. Aion (preview or WebGPU) | 7. Foundry Local CLI · 8. Ollama · 9. Media · 10. Microsoft Copilot |
+
+For example, **2,4,5,6** installs the two Mini clients, PowerToys and AI Dev Gallery. This choice skips the Windows repair phase and the Aion preview. Dedicated model runtimes may need additional SDK packages on first use. The script checks WinGet, .NET 10 SDK, Python 3.11, Edge WebView2, Visual C++ x64, Windows App Runtime and Desktop VCLibs before selection. The small VCLibs package is also a prerequisite for Foundry Local. App-specific frameworks are resolved by the official installer. A missing Store or deployment service is reported separately. The prerequisites alone do not install the optional apps or weights. Use `-Action Check` to inspect the PC without setup.
+
+[PowerToys Advanced Paste](https://learn.microsoft.com/windows/powertoys/advanced-paste) can use Phi Silica on compatible Windows systems. You can also select Foundry Local or Ollama as a provider in PowerToys. [Foundry Local](https://learn.microsoft.com/windows/ai/foundry-local/get-started) uses its own catalog and model cache. Choose a supported variant there, restart PowerToys and refresh the model list. [AI Dev Gallery](https://github.com/microsoft/ai-dev-gallery) lets you select supported models per sample. An account and Visual Studio are optional for trying the gallery. Additional downloads or developer tools can be necessary to run or export a sample. Neither app turns a local model into a system language model.
+
+### Local model choices
+
+[Phi-4 Mini Instruct](https://huggingface.co/microsoft/Phi-4-mini-instruct-onnx) is an optional 3.44 GB INT4 text model. Its revision and file hashes are pinned. Choose 4 for DirectML with a CPU fallback. The larger Phi-4 Multimodal model needs its own media-aware client. It is not included. Small models can repeat words or give incorrect answers. The smoke test only checks one reference question.
+
+The [Microsoft Aion Hugging Face model](https://huggingface.co/microsoft/Aion-1.0-Instruct-2.3B-ONNX-WebGPU) runs through WebGPU when setup skips the preview or the preview cannot answer. It runs in the test client. Windows selects the system language model independently. [Phi Cookbook](https://github.com/microsoft/PhiCookBook) provides implementation examples.
+
+
 
 **Before confirming setup**, review the [Microsoft Aion preview license](https://github.com/microsoft/Aion-Instruct-Preview-Sample/blob/main/docs/Aion-Instruct-Preview-Pre-Release-EULA.docx). The preview is limited to Windows application development and testing. When Aion is selected, **Enter** or **Y** confirms setup **and accepts the preview terms**. **S** skips the preview and uses the WebGPU alternative. **N** cancels before model installation. With unattended setup, `-Yes` alone skips the preview. Add `-AcceptAionLicense` only after reviewing and accepting the terms.
 
@@ -43,20 +61,29 @@ If Windows reports **0x80073CFF**, it refused registration of the native Phi Sil
 For unattended selection in a new PowerShell process use `pwsh -File .\Start.ps1 -Action Setup -Components PhiSilica,Phi3,Aion -Yes`. The preview still requires the separate license switch. In an existing PowerShell window you can use `.\Start.ps1 -Action Setup -Models PhiSilica,Phi3,Aion`.
 
 1. **Detect.** Read the Windows build, graphics drivers, AI component visibility rules, registration for this user, language workload, disabled services, update pauses and restart flags. A package can be present even if an app cannot open a model session. Use **S** to open the corresponding Windows pages and check the UI.
-2. **Restore.** After confirmation, setup records a local settings snapshot, attempts to register existing CoreAI files if needed, and checks for applicable Windows AI updates when components appear missing. It offers eligible updates for review. A debloat tool may also have disabled services or hidden the AI settings page.
+2. **Restore.** After confirmation, setup records a settings snapshot, checks local text and image generation blocks and tries to register missing system packages for the current user. Windows Update can supply eligible components. Windows AI requests the language model on demand.
 3. **Verify.** The Windows test requests model preparation if the API reports it is needed, opens a session and checks a short answer. Each selected runtime has its own check. Review the final rows for **YES**, **NO** or **NOT TESTED**, the runtime and a reason. Use **4** to repeat the checks after an update or restart.
 
-**Administrator access.** Start normally. If machine-wide services are disabled or a dedicated AI page filter is in place, the script can offer a separate administrator window. Review the targets and type **REPAIR** to confirm. Windows may show a UAC prompt. Machine repair only handles the listed disabled services and an exact AI-only hide rule. The script skips these changes on devices with management indicators. Service startup changes are recorded locally and are not an automatic system restore point.
+**Administrator access.** Start normally. Review the list before typing **REPAIR**. Machine repairs can require UAC. On a personal PC, repair can restore disabled delivery services, an AI-only page filter and text and image generation access. This can let apps request model access. It saves the affected privacy values in a local JSON backup before changing them. Per-app denials and Recall settings are preserved. If management or policy checks fail, consult the administrator.
+
+### Restore packages after an AI removal tool
+
+[WinUtil](https://winutil.christitus.com/code-reference/tweaks/z--advanced-tweaks---caution/windowsai/) removes apps as well as disabling services. [RemoveWindowsAI](https://github.com/zoicware/RemoveWindowsAI) can also remove model components. Press **1** to inspect this user, then **Enter** for setup or **3** and **1** for Phi Silica alone.
+
+- **Windows packages.** Setup checks CoreAI and WindowsWorkload.CBS, local Client.AIX and AI Fabric manifests, and, when elevated, staged system or Store packages for selected text and image workloads. It verifies registration after each attempt. If payloads were removed, Windows Update can offer matching software packages. Missing system files may require a repair through Settings > System > Recovery. Setup does not enable Recall, force an unsupported device or copy model files from other PCs.
+- **Optional Store apps.** Use menu R to review missing [Microsoft Copilot](https://apps.microsoft.com/detail/9NHT9RB2F4HD) and [Microsoft 365 Copilot](https://apps.microsoft.com/detail/9WZDNCRD29V9) individually. Press **R** or run `.\Start.ps1 -Action RestoreApps` to retry only those apps. WinGet installs the exact Store product and the script verifies its registration. These apps may use cloud services. Neither is required for local model tests.
+- **Automation.** The default unattended setup skips optional Store apps. Include them explicitly to request installation. `-Action RestoreApps -Yes` requests both missing Store apps and accepts the Store source terms. Review package terms separately. `-RepairDisabled` authorizes the listed local service, page and privacy repairs in the current scope. Local snapshots stay on your device.
 
 ## What each result means
 
 | Model | Test | If the check fails |
 | --- | --- | --- |
 | Phi Silica | Native Windows AI readiness, preparation, session and a verified answer | Check Developer Mode, the graphics driver, Windows AI components and the deployment error. |
+| Phi-4 Mini | Optional Windows ML generation, DirectML then CPU | Check free space, validated weights and drivers. |
 | Phi-3 Mini | Microsoft Windows ML with DirectML, then Windows ML on CPU. Ollama is the last fallback. | Check the .NET SDK, download integrity and GPU driver. |
 | Aion | The Microsoft preview framework runs first when licensed. ONNX WebGPU is used if it fails or is skipped. | Read the preview error and check the WebGPU adapter. |
 
-**Three separate Microsoft paths.** Phi Silica uses the built-in Windows AI language model. Aion uses Microsoft's separately registered preview framework on compatible devices. Phi-3 Mini runs as an app-managed model through [Windows ML and ONNX Runtime GenAI](https://learn.microsoft.com/en-us/windows/ai/models/get-started-models-genai). A Windows ML deployment does not register Phi-3 as a replacement for Phi Silica in Windows Settings.
+**Separate Microsoft runtimes.** Phi Silica uses the built-in Windows AI language model. Aion uses Microsoft's separately registered preview framework on compatible devices. Phi-3 Mini runs as an app-managed model through [Windows ML and ONNX Runtime GenAI](https://learn.microsoft.com/en-us/windows/ai/models/get-started-models-genai). A Windows ML deployment does not register Phi-3 as a replacement for Phi Silica in Windows Settings.
 
 The first Phi-3 setup downloads about 2.14 GB of [Microsoft Phi-3 Mini 4K ONNX weights](https://huggingface.co/microsoft/Phi-3-mini-4k-instruct-onnx) at a pinned revision and verifies every file. The script builds a local x64 test executable for Microsoft.ML.OnnxRuntimeGenAI.WinML 0.20.0. It tries DirectML, then CPU, and installs Ollama only if both fail. Run **4** to verify without new downloads. The Phi-3 result separates successful generation from the answer check. A wrong answer stays visible and does not trigger a new runtime download. The runtime column identifies the working path. Failed attempts stay visible even when another route succeeds.
 
@@ -83,7 +110,17 @@ Choose **5** and select a runtime. Enter a short prompt and click **Run test**. 
 - The [Aion preview](https://github.com/microsoft/Aion-Instruct-Preview-Sample/releases/tag/v1.1.0.2) and [WebGPU variant](https://huggingface.co/microsoft/Aion-1.0-Instruct-2.3B-ONNX-WebGPU) have independent dependencies. Setup continues with the remaining selections after a component failure.
 - Keep local diagnostics private. Remove a runtime or model through its own package manager. Changes to Windows services and installed packages can persist after the script exits.
 
+## Store troubleshooting
+
+When WinGet reports **0x8A15005E**, its Store certificate check failed. Review the system clock and App Installer version. In a desktop terminal, setup opens the exact product in Microsoft Store. Confirm Install if prompted. The script checks package registration and leaves certificate verification enabled. Redirected sessions print the Store link. If registration is missing after the timeout, run Check after the Store finishes.
+
 ## PowerShell examples
+
+```powershell
+.\Start.ps1 -Action Setup -Components Phi4,PowerToys,AIDevGallery
+.\Start.ps1 -Action Ask -Backend Phi4 -Prompt "Explain why leaves change color."
+.\Start.ps1 -Action Setup -Components FoundryLocal
+```
 
 ```powershell
 # Display the setup plan without downloading models
