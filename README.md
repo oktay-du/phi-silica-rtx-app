@@ -10,7 +10,7 @@ Check Windows for missing AI components, restore what is available and test **Ph
 
 ### 1. Download Start.ps1
 
-[**Download Start.ps1**](https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.5/Start.ps1) · [Read the script](Start.ps1) · [License](LICENSE)
+[**Download Start.ps1**](https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.6/Start.ps1) · [Read the script](Start.ps1) · [License](LICENSE)
 
 To keep a local copy, download the file once. Open PowerShell in the download folder and run:
 
@@ -23,20 +23,20 @@ To keep a local copy, download the file once. Open PowerShell in the download fo
 Open PowerShell on Windows x64, paste this line and press **Enter**. It downloads [Start.ps1](Start.ps1) to a temporary file, verifies its SHA-256 hash and launches the menu. Start as a regular user.
 
 ```powershell
-$app = Join-Path $env:TEMP "$([guid]::NewGuid()).ps1"; iwr -UseBasicParsing 'https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.5/Start.ps1' -OutFile $app -ErrorAction Stop; if ((Get-FileHash $app).Hash -eq 'BA4033A8B50FCFD9AA2EA8CED6165C9CA0AB4D21E5BCB02FBCD7BD98DBD486CD') { & $app } else { throw 'Download verification failed' }
+$app = Join-Path $env:TEMP "$([guid]::NewGuid()).ps1"; iwr -UseBasicParsing 'https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.6/Start.ps1' -OutFile $app -ErrorAction Stop; if ((Get-FileHash $app).Hash -eq '221243B70E5740961A7FCA76422B168C1668482F19082D6EC8E105DA4BFD6537') { & $app } else { throw 'Download verification failed' }
 ```
 
 ### First launch
 
-Start as the **Windows user who will use the models**. The interactive menu checks shared requirements first. Review any missing packages before installation. Enter opens the selection. Press Enter again to keep the defaults or enter **only** the numbers you want. Type **B** to return. Use **1** in the main menu for diagnostics.
+Start as the **Windows user who will use the models**. Nothing is installed before you choose components and confirm setup. Review any missing packages for your selection before installation. Enter opens the selection. Press Enter again to keep the defaults or enter **only** the numbers you want. Type **B** to return. Use **1** in the main menu for diagnostics.
 
 | Default selection | Optional models and apps |
 | --- | --- |
 | 1. Phi Silica (Windows API) | 4. Phi-4 Mini Instruct (Windows ML) |
 | 2. Phi-3 Mini (Windows ML) | 5. PowerToys · 6. AI Dev Gallery |
-| 3. Aion (preview or WebGPU) | 7. Foundry Local CLI · 8. Ollama · 9. Media · 10. Microsoft Copilot |
+| 3. Aion (preview or WebGPU) | 7. Foundry Local CLI · 8. Ollama · 9. Media · 10. Microsoft Copilot · 11. Foundry JS SDK |
 
-For example, **2,4,5,6** installs the two Mini clients, PowerToys and AI Dev Gallery. This choice skips the Windows repair phase and the Aion preview. Dedicated model runtimes may need additional SDK packages on first use. The script checks WinGet, Node.js LTS with npm (22.19+), .NET 10 SDK, Python 3.11, Edge WebView2, Visual C++ x64, Windows App Runtime and Desktop VCLibs before selection. The small VCLibs package is also a prerequisite for Foundry Local. App-specific frameworks are resolved by the official installer. A missing Store or deployment service is reported separately. The prerequisites alone do not install the optional apps or weights. Use `-Action Check` to inspect the PC without setup.
+For example, **2,4,5,6** installs the two Mini clients, PowerToys and AI Dev Gallery. This choice skips the Windows repair phase and the Aion preview. Dedicated model runtimes may need additional SDK packages on first use. After selection and confirmation, the script checks only the requirements your selection needs, drawn from WinGet, Node.js LTS with npm (22.19+), .NET 10 SDK, Python 3.11, Edge WebView2, Visual C++ x64, Windows App Runtime and Desktop VCLibs. The small VCLibs package is also a prerequisite for Foundry Local. App-specific frameworks are resolved by the official installer. A missing Store or deployment service is reported separately. The prerequisites alone do not install the optional apps or weights. Use `-Action Check` to inspect the PC without setup. Winget installs try a pinned version first and fall back to the current version with a warning, Python packages install with pinned hashes, and `-Action RestoreSnapshot` restores service start types, the AI settings page filter and consent values from the newest snapshot written before repair. Setup, Verify and Prereqs exit non-zero when a selected component fails or a requirement stays missing, so unattended runs can rely on the exit code.
 
 [PowerToys Advanced Paste](https://learn.microsoft.com/windows/powertoys/advanced-paste) can use Phi Silica on compatible Windows systems. You can also select Foundry Local or Ollama as a provider in PowerToys. [Foundry Local](https://learn.microsoft.com/windows/ai/foundry-local/get-started) uses its own catalog and model cache. Choose a supported variant there, restart PowerToys and refresh the model list. [AI Dev Gallery](https://github.com/microsoft/ai-dev-gallery) lets you select supported models per sample. An account and Visual Studio are optional for trying the gallery. Additional downloads or developer tools can be necessary to run or export a sample. Neither app turns a local model into a system language model.
 
@@ -52,7 +52,7 @@ The [Microsoft Aion Hugging Face model](https://huggingface.co/microsoft/Aion-1.
 
 ### Shared Windows ML providers
 
-Run `.\Start.ps1 -Action Prereqs` to prepare the shared tools without selecting apps. Menu startup does this before component selection. On Windows 11 build 26100+ the script builds a small .NET helper using Microsoft.Windows.AI.MachineLearning 2.1.1. [Windows ML](https://learn.microsoft.com/windows/ai/new-windows-ml/initialize-execution-providers) checks the device and prepares NVIDIA TensorRT-RTX, Intel OpenVINO and ONNX WebGPU when offered. This may download packages. Certified variants have priority. The Windows catalog can offer WebGPU as uncertified. Unavailable providers are reported separately. Check only lists installed packages. Provider readiness applies to the helper process. Model clients still select their own execution providers. This step does not activate Phi Silica or install the Foundry Local CLI.
+Run `.\Start.ps1 -Action Prereqs` to prepare all shared tools without selecting apps. Normal setup prepares only the tools your selected components need, after you confirm. On Windows 11 build 26100+ the script builds a small .NET helper using Microsoft.Windows.AI.MachineLearning 2.1.1. [Windows ML](https://learn.microsoft.com/windows/ai/new-windows-ml/initialize-execution-providers) checks the device and prepares NVIDIA TensorRT-RTX, Intel OpenVINO and ONNX WebGPU when offered. This may download packages. Certified variants have priority. The Windows catalog can offer WebGPU as uncertified. Unavailable providers are reported separately. Check only lists installed packages. Provider readiness applies to the helper process. Model clients still select their own execution providers. This step does not activate Phi Silica or install the Foundry Local CLI.
 
 ### Optional Node.js project (11)
 
@@ -109,7 +109,7 @@ Choose **4** to repeat the checks. Phi-3 tries Windows ML before any fallback. A
 
 *Real window rendered with simulated replies. [View the test window](images/test-window.png)*
 
-Choose **5** and select a runtime. Enter a short prompt and click **Run test**. Each selection uses that backend only. Use **4** for a fresh report on all three. The test window uses already installed runtimes.
+Choose **5** and select a runtime. Enter a short prompt and click **Run test**. Each selection starts with that backend; Phi-3 can fall back to Ollama and Aion to WebGPU, and the answering engine is shown with the result. Use **4** for a fresh report on all three. The test window uses already installed runtimes.
 
 ## Installation details
 

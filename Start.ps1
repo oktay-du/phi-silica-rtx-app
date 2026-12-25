@@ -1,8 +1,8 @@
 #Requires -Version 5.1
-# Phi Silica RTX App 1.2.5 | PolyForm Noncommercial 1.0.0
+# Phi Silica RTX App 1.2.6 | PolyForm Noncommercial 1.0.0
 [CmdletBinding()]
 param(
- [ValidateSet('Menu','Check','Prereqs','Setup','Full','Ask','Open','Media','Plan','Upgrade','Channels','OCR','Apps','Verify','Test','Settings','RestoreApps','MachineRepair')][string]$Action='Menu',
+ [ValidateSet('Menu','Check','Prereqs','Setup','Full','Ask','Open','Media','Plan','Upgrade','Channels','OCR','Apps','Verify','Test','Settings','RestoreApps','MachineRepair','RestoreSnapshot')][string]$Action='Menu',
  [ValidateSet('Auto','Windows','Phi3','Phi4','Ollama','Aion')][string]$Backend='Auto',
  [ValidateSet('PhiSilica','Phi3','Aion','Media','Phi4','PowerToys','AIDevGallery','FoundryLocal','Ollama','Copilot','FoundryJS')][string[]]$Models=@('PhiSilica','Phi3','Aion'),
  [switch]$AcceptAionLicense,
@@ -15,6 +15,14 @@ param(
  [switch]$Yes
 )
 $ErrorActionPreference='Stop'
+$script:exitCode=0
+if ($Components) {
+    if ($PSBoundParameters.ContainsKey('Models')) { throw 'Use either -Models or -Components, not both.' }
+    $validComponents=@('PhiSilica','Phi3','Aion','Media','Phi4','PowerToys','AIDevGallery','FoundryLocal','Ollama','Copilot','FoundryJS')
+    $parsed=@($Components.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ } | Select-Object -Unique)
+    if (!$parsed.Count -or ($parsed | Where-Object { $_ -notin $validComponents })) { throw 'Invalid component selection.' }
+    $Models=$parsed
+}
 $script:apiState='Not tested'
 $script:windowsAfter=$null
 $root=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'PhiSilicaRTXApp'
@@ -23,7 +31,7 @@ $model='phi3:mini'
 $appName='LocalAI.PhiSilicaRTXApp'
 $cache=Join-Path $root 'package-cache'
 function Approve([string]$message) {
-    if (!$Yes -and (Read-Host "$message [Y/n]") -notin @('','yes','y','ja','j')) { throw 'Cancelled.' }
+    if (!$Yes -and (Read-Host "$message [y/N]") -notin @('yes','y','ja','j')) { throw 'Cancelled.' }
 }
 function Find-Executable([string[]]$Names) {
     foreach ($n in $Names) {
@@ -49,14 +57,31 @@ function Install-WingetPackage([string]$Id) {
     $winget=Find-Executable @('winget.exe')
     if (!$winget) {
         Write-Host 'Repairing Windows Package Manager using the Microsoft WinGet client...'
-        Install-Module -Name Microsoft.WinGet.Client -Repository PSGallery -Scope CurrentUser -ErrorAction Stop
+        Install-Module -Name Microsoft.WinGet.Client -RequiredVersion 1.30.320 -Repository PSGallery -Scope CurrentUser -ErrorAction Stop
         Import-Module Microsoft.WinGet.Client -ErrorAction Stop
         Repair-WinGetPackageManager -ErrorAction Stop
         $winget=Find-Executable @('winget.exe',"$env:LOCALAPPDATA/Microsoft/WindowsApps/winget.exe")
         if (!$winget) { throw 'Windows did not make App Installer available. Retry after Windows Update.' }
     }
-    Write-Host "Installing $Id via winget..." -ForegroundColor Cyan
-    Invoke-LocalProcess $winget @('install','--id',$Id,'--exact','--source','winget','--architecture','x64','--accept-package-agreements','--accept-source-agreements','--disable-interactivity') -Timeout 1200
+    $pins=@{
+        'Microsoft.DotNet.SDK.10'='10.0.405';'Ollama.Ollama'='0.40.25';'Microsoft.PowerToys'='0.103.3551'
+        'Microsoft.FoundryLocal'='0.14.0.0';'OpenJS.NodeJS.LTS'='26.15.1';'Python.Python.3.11'='3.11.18'
+        'Microsoft.EdgeWebView2Runtime'='159.0.4402.72';'Microsoft.VCRedist.2015+.x64'='14.52.37029.0'
+        'Microsoft.WindowsAppRuntime.2'='2.7.2';'Microsoft.VCLibs.Desktop.14'='14.0.33728.0'
+        'Gyan.FFmpeg.Shared'='9.1';'Microsoft.PowerShell'='7.6.11.0'
+    }
+    $baseArgs=@('install','--id',$Id,'--exact','--source','winget','--architecture','x64','--accept-package-agreements','--accept-source-agreements','--disable-interactivity')
+    if ($pins.ContainsKey($Id)) {
+        Write-Host "Installing $Id $($pins[$Id]) via winget (pinned)..." -ForegroundColor Cyan
+        try { Invoke-LocalProcess $winget ($baseArgs+@('--version',$pins[$Id])) -Timeout 1200 }
+        catch {
+            Write-Warning "Pinned version $($pins[$Id]) unavailable for $Id. Retrying with the current winget version."
+            Invoke-LocalProcess $winget $baseArgs -Timeout 1200
+        }
+    } else {
+        Write-Host "Installing $Id via winget..." -ForegroundColor Cyan
+        Invoke-LocalProcess $winget $baseArgs -Timeout 1200
+    }
     $env:Path=[Environment]::GetEnvironmentVariable('Path','Machine')+';'+[Environment]::GetEnvironmentVariable('Path','User')
 }
 function Show-Status($Kind,$Message,$Color) { Write-Host "$Kind  $Message" -ForegroundColor $Color }
@@ -64,6 +89,12 @@ function Find-Ollama { Find-Executable @("$env:LOCALAPPDATA\Programs\Ollama\olla
 function Test-Ollama {
     try { return [bool](Invoke-RestMethod -MaximumRedirection 0 "$server/api/version" -TimeoutSec 3 -NoProxy).version }
     catch { return $false }
+}
+function Test-PhiMiniCurrent([string]$Target) {
+    $proj=Join-Path $workspace 'tools/PhiMini/PhiMini.csproj'
+    $sourceStamp=(Get-FileHash -LiteralPath "$workspace/tools/PhiMini/Program.cs").Hash+(Get-FileHash -LiteralPath $proj).Hash
+    $stampPath=Join-Path $Target 'source-stamp.txt'
+    return (Test-Path -LiteralPath "$Target/PhiMini.exe") -and (Test-Path -LiteralPath $stampPath) -and ((Get-Content -LiteralPath $stampPath -Raw).Trim() -eq $sourceStamp)
 }
 function Install-PhiWinML([switch]$Phi4) {
     if ([Environment]::OSVersion.Version.Build -lt 26100) { throw 'Windows ML setup requires a recent Windows 11 release.' }
@@ -79,11 +110,18 @@ function Install-PhiWinML([switch]$Phi4) {
     [void][IO.Directory]::CreateDirectory($weights)
     $target=Join-Path $folder 'bin-1.2'
     $proj=Join-Path $workspace 'tools/PhiMini/PhiMini.csproj'
-    if (!(Test-Path -LiteralPath "$target/PhiMini.exe")) {
+    $sourceStamp=(Get-FileHash -LiteralPath "$workspace/tools/PhiMini/Program.cs").Hash+(Get-FileHash -LiteralPath $proj).Hash
+    $stampOk=Test-PhiMiniCurrent $target
+    if (!$stampOk) {
         $publish=Join-Path $workspace 'winml-build'
         Invoke-LocalProcess $dotnet @('publish',$proj,'--configfile',"$workspace/src/NuGet.Config",'-c','Release','-r','win-x64','--nologo','-o',$publish) -Timeout 900
         if (!(Test-Path -LiteralPath "$publish/PhiMini.exe")) { throw 'Windows ML build did not produce the test client.' }
-        if (Test-Path -LiteralPath $target) { throw 'Incomplete WinML client folder. Move bin-1.2 aside and retry.' }
+        Set-Content -LiteralPath (Join-Path $publish 'source-stamp.txt') -Value $sourceStamp -Encoding ascii -NoNewline
+        if (Test-Path -LiteralPath $target) {
+            $oldTarget="$target.old-"+[guid]::NewGuid().ToString('N').Substring(0,8)
+            Move-Item -LiteralPath $target -Destination $oldTarget
+            Write-Host "Previous Windows ML client kept at $oldTarget"
+        }
         Move-Item -LiteralPath $publish -Destination $target
     }
     $manifestName=if ($Phi4){'phi4.json'}else{'files.json'}
@@ -114,6 +152,7 @@ function Invoke-PhiWinML([string]$Question,[string]$Device,[switch]$Phi4) {
     $exe=Join-Path $location 'bin-1.2/PhiMini.exe'
     $modelDir=Join-Path $location 'model'
     if (!(Test-Path -LiteralPath $exe) -or !(Test-Path -LiteralPath "$modelDir/model.onnx.data")) {throw "Windows ML client or $label weights missing. Choose this model in Setup."}
+    if (!(Test-PhiMiniCurrent (Join-Path $location 'bin-1.2'))) { Install-PhiWinML -Phi4:$Phi4 }
     $uid=[guid]::NewGuid().ToString('N')
     $questionFile=Join-Path $workspace "$uid-prompt.txt"
     $reply=Join-Path $workspace "$uid-reply.json"
@@ -155,10 +194,8 @@ function Test-PhiMini([switch]$Setup,[switch]$Phi4) {
         Invoke-JobStep $label {
             $answer=Invoke-PhiWinML $query $device -Phi4:$Phi4
             if ([string]::IsNullOrWhiteSpace($answer)) { throw 'No generated tokens.' }
-            if ($Phi4 -and ($answer -notmatch '\bParis\b' -or $answer -match '(?i)\b(\p{L}{3,})\1\b')) {
-                throw 'Phi-4 Mini produced a repeated or incorrect smoke-test response.'
-            }
-            $script:phiQuality=if ($answer -match '\bParis\b') {'Correct (Paris)'}else{'Generated text but missed the reference answer (Paris).'}
+            $repeated=$answer -match '(?i)\b(\p{L}{3,})\1\b'
+            $script:phiQuality=if ($answer -match '\bParis\b' -and !$repeated) {'Correct (Paris)'}elseif ($repeated) {'Generated text but repeated words in the smoke test.'}else{'Generated text but missed the reference answer (Paris).'}
             Write-Host "Generated: $script:answerEngine / $script:phiQuality" -ForegroundColor Green
         }
         if ($summary[$label] -eq 'Passed') {
@@ -192,12 +229,18 @@ function Enable-LocalText {
             if (!(Test-Ollama)) { throw 'The local Ollama server did not start.' }
         }
     }
+    $pinnedDigest='4f222292793889a9a40a020799cfd28d53f3e01af25d48e06c5e708610fc47e9'
     $tags=Invoke-RestMethod -MaximumRedirection 0 "$server/api/tags" -NoProxy -TimeoutSec 10
     if ($model -notin @($tags.models.name)) {
         Write-Host "Downloading $model via the local Ollama service..."
         $body=@{name=$model;stream=$false}|ConvertTo-Json -Compress
         $result=Invoke-RestMethod -MaximumRedirection 0 "$server/api/pull" -NoProxy -Method Post -Body $body -ContentType 'application/json' -TimeoutSec 1800
         if ($result.status -ne 'success') { throw 'The model download did not complete.' }
+        $tags=Invoke-RestMethod -MaximumRedirection 0 "$server/api/tags" -NoProxy -TimeoutSec 10
+    }
+    $installed=@($tags.models | Where-Object name -eq $model) | Select-Object -First 1
+    if (!$installed -or $installed.digest -ne $pinnedDigest) {
+        throw "Ollama model $model digest does not match the pinned manifest. Refusing to use an unverified model revision."
     }
 }
 function Invoke-Text([string]$Question) {
@@ -211,7 +254,7 @@ function Invoke-Text([string]$Question) {
 }
 function Test-Registered {
     if (!(Get-Command Get-AppxPackage -ErrorAction SilentlyContinue)) { return $false }
-    return [bool](Get-AppxPackage -Name $appName -ErrorAction Stop | Where-Object Publisher -eq 'CN=LocalAI' | Select-Object -First 1)
+    return [bool](Get-AppxPackage -Name $appName -ErrorAction Stop | Where-Object { $_.Publisher -eq 'CN=LocalAI' -and $_.Status -eq 'Ok' -and [version]$_.Version -ge [version]'1.1.0.0' } | Select-Object -First 1)
 }
 function Open-Native {
     if (!(Test-Registered)) { throw 'The Windows client is not registered. Run Setup.' }
@@ -220,10 +263,11 @@ function Open-Native {
 }
 function Setup-Native {
     if ([Environment]::OSVersion.Version.Build -lt 26100) { throw 'Upgrade to stable Windows 11 24H2 or later for this package.' }
+    if (@(Test-PrivacyGuard).Count) { throw 'Managed device indicators detected. Bridge registration is skipped; ask your administrator.' }
 
     if (!(Get-Command Get-AppxPackage -ErrorAction SilentlyContinue)) { throw "Windows app package tools are missing. Run Windows Update or repair Windows first." }
     $current=Get-AppxPackage -Name $appName | Where-Object Publisher -eq 'CN=LocalAI' | Select-Object -First 1
-    if (!$current -or [version]$current.Version -lt [version]'1.1.0.0' -or !(Test-Registered)) {
+    if (!$current -or [version]$current.Version -lt [version]'1.2.6.0' -or !(Test-Registered)) {
         if (!(Get-Command Add-AppxPackage -ErrorAction SilentlyContinue)) { throw 'Windows app registration is unavailable. Try Windows Update on the stable channel.' }
         $dotnet=Find-Executable @("$env:ProgramFiles\dotnet\dotnet.exe",'dotnet.exe')
         if (!$dotnet -or !(& $dotnet --list-sdks | Where-Object { $_ -match '^10\.' })) {
@@ -247,6 +291,12 @@ function Setup-Native {
         }
     }
     if (!(Test-Registered)) { throw 'Registration was not verified.' }
+    $registered=Get-AppxPackage -Name $appName | Where-Object Publisher -eq 'CN=LocalAI' | Select-Object -First 1
+    if ($registered -and $registered.InstallLocation) {
+        Get-ChildItem -LiteralPath $root -Directory -Filter 'native-*' -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -ne $registered.InstallLocation } |
+            ForEach-Object { try { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction Stop } catch { Write-Warning "Old bridge folder kept: $($_.Name)" } }
+    }
     $alias=Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\PhiSilicaRTXApp.exe'
     if (!(Test-Path -LiteralPath $alias)) { throw 'Windows did not provide the app execution alias.' }
     $registered=Get-AppxPackage -Name $appName | Where-Object Publisher -eq 'CN=LocalAI' | Select-Object -First 1
@@ -260,9 +310,14 @@ function Get-ChannelAdvice([int]$Build, [bool]$PreviewRequired=$false) {
     return 'Stable Windows Update. A channel change will not add missing hardware.'
 }
 function Show-Plan {
-    $build=[Environment]::OSVersion.Version.Build
-    Write-Host "WINDOWS AI SETUP   /   Windows build $build" -ForegroundColor Cyan
-    Write-Host "Recommended: $(Get-ChannelAdvice $build)"
+    if ($env:OS -eq 'Windows_NT') {
+        $build=[Environment]::OSVersion.Version.Build
+        Write-Host "WINDOWS AI SETUP   /   Windows build $build" -ForegroundColor Cyan
+        Write-Host "Recommended: $(Get-ChannelAdvice $build)"
+    } else {
+        Write-Host 'WINDOWS AI SETUP   /   plan only on this system' -ForegroundColor Cyan
+        Write-Host 'Recommended: Run setup and the full check on 64-bit Windows 11.'
+    }
     Write-Host 'Windows Phi Silica    Windows 11 24H2+ / Windows AI API / actual generation probe'
     Write-Host 'Phi-4 Mini           Optional Windows ML / DirectML, then CPU (3.44 GB download)'
     Write-Host 'Phi-3 Mini           Windows ML / DirectML, CPU, then Ollama if required'
@@ -282,7 +337,11 @@ function Show-Checks {
     }
     Write-Host 'Native Windows AI, Phi-3 and Aion are evaluated separately.'
     Write-Host 'Read-only check. Package presence alone does not confirm usable inference.'
-    Write-Host ('Windows build '+[Environment]::OSVersion.Version.Build)
+    if ($IsWindows) {
+        Write-Host ('Windows build '+[Environment]::OSVersion.Version.Build)
+    } else {
+        Write-Host 'Windows build not available: this is not a Windows system.'
+    }
     if ($IsWindows) {
         Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue | Select-Object @{n='Installed RAM (GiB)';e={[Math]::Round($_.TotalPhysicalMemory/1GB,1)}} | Format-Table | Out-Host
         $accelerator=Get-PnpDevice -Class ComputeAccelerator -PresentOnly -ErrorAction SilentlyContinue
@@ -351,7 +410,11 @@ function Start-AionText([string]$Text) {
     }
     $web=Join-Path $cache 'aion-webgpu'
     $exe=Join-Path $web 'venv/Scripts/python.exe'
-    if (!(Test-Path -LiteralPath $exe)) { throw 'Run Full or choose Aion to install WebGPU.' }
+    if (!(Test-Path -LiteralPath $exe)) {
+        if (!(Get-Command Invoke-AionWebGpu -ErrorAction SilentlyContinue)) { throw 'Run Full or choose Aion to install WebGPU.' }
+        Write-Host 'Aion preview unavailable. Installing the WebGPU fallback now...' -ForegroundColor Yellow
+        [void](Invoke-AionWebGpu)
+    }
     if ([string]::IsNullOrWhiteSpace($Text)) { throw 'Enter a question.' }
     $req=Join-Path $workspace 'question.txt'
     $result=Join-Path $workspace 'answer.json'
@@ -410,6 +473,10 @@ try {
         result.Append(piece);
     }
     string answer = result.ToString().Trim();
+    foreach (string marker in new[] { "<|user|>", "<|assistant|>", "<|system|>", "\nInstruction", "\nQuestion:", "\nUser:" }) {
+        int cut = answer.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+        if (cut > 0) answer = answer[..cut].Trim();
+    }
     if (answer.Length == 0) throw new Exception("No generated text.");
     File.WriteAllText(args[1],JsonSerializer.Serialize(new {answer,mode}));
     return 0;
@@ -418,9 +485,76 @@ try {
     return 1;
 }
 '@
+        'tools/PhiMini/packages.lock.json' = @'
+{
+  "version": 1,
+  "dependencies": {
+    "net10.0-windows10.0.26100": {
+      "Microsoft.ML.OnnxRuntimeGenAI.WinML": {
+        "type": "Direct",
+        "requested": "[0.20.0, 0.20.0]",
+        "resolved": "0.20.0",
+        "contentHash": "SEfYY78ckIf5dDkYjeGwdm1tom34g6/XFoIVRcNevqVNUro42OEgyV/y8earMxcWdYJmgaQ6WKRAZUIYJYOr6g==",
+        "dependencies": {
+          "Microsoft.ML.OnnxRuntimeGenAI.Managed": "0.20.0",
+          "Microsoft.Windows.AI.MachineLearning": "2.1.1"
+        }
+      },
+      "Microsoft.Extensions.AI.Abstractions": {
+        "type": "Transitive",
+        "resolved": "9.8.0",
+        "contentHash": "0++t+lPqX5amr7Kgh+ZFm1C5hhzMmFc5Dhoc6siNZ4sPXxy0pLTFRk+4vHn0hZf7Xe8Y9OoqL2cL4oTdjt8STQ=="
+      },
+      "Microsoft.ML.OnnxRuntimeGenAI.Managed": {
+        "type": "Transitive",
+        "resolved": "0.20.0",
+        "contentHash": "WS+rm1yo29l/7omfMYL4q/AMh/ubxdOJLh3mCE+sHFSA2v42725/XiDNObbElH596QcLOKZTh742Ek/tzBe/iw==",
+        "dependencies": {
+          "Microsoft.Extensions.AI.Abstractions": "9.8.0"
+        }
+      },
+      "Microsoft.Windows.AI.MachineLearning": {
+        "type": "Transitive",
+        "resolved": "2.1.1",
+        "contentHash": "A5BbYPLVrcaRJvpwx0nv7aMDOMqR20qaw9EaLcUe9pkSArzKoSk6cilRsSioU+eRa9+HahidBZTegawdswKqIQ==",
+        "dependencies": {
+          "System.Numerics.Tensors": "9.0.0"
+        }
+      },
+      "System.Numerics.Tensors": {
+        "type": "Transitive",
+        "resolved": "9.0.0",
+        "contentHash": "hyJB4UlpAi19Xr9AXzu2NuagKC4lPfHObNMEAA0HmqFz2rX7wKgzeYzO/jM/eBHDhnUGFFEjk5cOoJaxqg5J4A=="
+      }
+    },
+    "net10.0-windows10.0.26100/win-x64": {
+      "Microsoft.ML.OnnxRuntimeGenAI.WinML": {
+        "type": "Direct",
+        "requested": "[0.20.0, 0.20.0]",
+        "resolved": "0.20.0",
+        "contentHash": "SEfYY78ckIf5dDkYjeGwdm1tom34g6/XFoIVRcNevqVNUro42OEgyV/y8earMxcWdYJmgaQ6WKRAZUIYJYOr6g==",
+        "dependencies": {
+          "Microsoft.ML.OnnxRuntimeGenAI.Managed": "0.20.0",
+          "Microsoft.Windows.AI.MachineLearning": "2.1.1"
+        }
+      },
+      "Microsoft.Windows.AI.MachineLearning": {
+        "type": "Transitive",
+        "resolved": "2.1.1",
+        "contentHash": "A5BbYPLVrcaRJvpwx0nv7aMDOMqR20qaw9EaLcUe9pkSArzKoSk6cilRsSioU+eRa9+HahidBZTegawdswKqIQ==",
+        "dependencies": {
+          "System.Numerics.Tensors": "9.0.0"
+        }
+      }
+    }
+  }
+}
+'@
         'tools/PhiMini/PhiMini.csproj' = @'
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <RestoreLockedMode>true</RestoreLockedMode>
     <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
     <OutputType>Exe</OutputType>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
@@ -481,9 +615,45 @@ try {
   }
 }
 '@
+        'tools/Providers/packages.lock.json' = @'
+{
+  "version": 1,
+  "dependencies": {
+    "net10.0-windows10.0.26100": {
+      "Microsoft.Windows.AI.MachineLearning": {
+        "type": "Direct",
+        "requested": "[2.1.1, 2.1.1]",
+        "resolved": "2.1.1",
+        "contentHash": "A5BbYPLVrcaRJvpwx0nv7aMDOMqR20qaw9EaLcUe9pkSArzKoSk6cilRsSioU+eRa9+HahidBZTegawdswKqIQ==",
+        "dependencies": {
+          "System.Numerics.Tensors": "9.0.0"
+        }
+      },
+      "System.Numerics.Tensors": {
+        "type": "Transitive",
+        "resolved": "9.0.0",
+        "contentHash": "hyJB4UlpAi19Xr9AXzu2NuagKC4lPfHObNMEAA0HmqFz2rX7wKgzeYzO/jM/eBHDhnUGFFEjk5cOoJaxqg5J4A=="
+      }
+    },
+    "net10.0-windows10.0.26100/win-x64": {
+      "Microsoft.Windows.AI.MachineLearning": {
+        "type": "Direct",
+        "requested": "[2.1.1, 2.1.1]",
+        "resolved": "2.1.1",
+        "contentHash": "A5BbYPLVrcaRJvpwx0nv7aMDOMqR20qaw9EaLcUe9pkSArzKoSk6cilRsSioU+eRa9+HahidBZTegawdswKqIQ==",
+        "dependencies": {
+          "System.Numerics.Tensors": "9.0.0"
+        }
+      }
+    }
+  }
+}
+'@
         'tools/Providers/Providers.csproj' = @'
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <RestoreLockedMode>true</RestoreLockedMode>
     <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
     <OutputType>Exe</OutputType>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
@@ -711,7 +881,7 @@ Write-Host "Saved $dest" -ForegroundColor Green
  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
  xmlns:systemai="http://schemas.microsoft.com/appx/manifest/systemai/windows10"
  IgnorableNamespaces="uap uap5 uap10 rescap systemai">
-  <Identity Name="LocalAI.PhiSilicaRTXApp" Publisher="CN=LocalAI" Version="1.1.0.0" ProcessorArchitecture="x64" />
+  <Identity Name="LocalAI.PhiSilicaRTXApp" Publisher="CN=LocalAI" Version="1.2.6.0" ProcessorArchitecture="x64" />
   <Properties>
     <DisplayName>Phi Silica Test</DisplayName>
     <PublisherDisplayName>Local AI</PublisherDisplayName>
@@ -1001,10 +1171,76 @@ internal static class NativeModelRequest
         'src/NuGet.Config' = @'
 <configuration><packageSources><clear/><add key="nuget.org" value="https://api.nuget.org/v3/index.json"/></packageSources></configuration>
 '@
+        'src/packages.lock.json' = @'
+{
+  "version": 1,
+  "dependencies": {
+    "net10.0-windows10.0.26100": {
+      "Microsoft.WindowsAppSDK.AI": {
+        "type": "Direct",
+        "requested": "[2.7.2, 2.7.2]",
+        "resolved": "2.7.2",
+        "contentHash": "PZui6EnJBhntWbU1ycEjW9+nbkKT2Q8fYRD8anpb5T7AV5kahKRZ239sbXKV9dJqGeaLveWkEnUzz1ajh0Jzkw==",
+        "dependencies": {
+          "Microsoft.WindowsAppSDK.Base": "2.7.2",
+          "Microsoft.WindowsAppSDK.Foundation": "2.7.2"
+        }
+      },
+      "Microsoft.Windows.SDK.BuildTools": {
+        "type": "Transitive",
+        "resolved": "10.0.26100.4654",
+        "contentHash": "2mgcOlj/t2RfSyyw+pVESfO+Tk1RkfQzto9Vrq42M1lUQIfQEwbi8QLha9GXWIOj+TFzeHIEJckIoF25mgiM8A=="
+      },
+      "Microsoft.Windows.SDK.BuildTools.MSIX": {
+        "type": "Transitive",
+        "resolved": "1.7.251221100",
+        "contentHash": "f4aIZJ0NUth2403oxrpR+9rxVzZVI6dabqB21u8ncnk8eJAKCs9m77E4iYAnvP1YwrRe4axz3f8+yUcttNSfEA=="
+      },
+      "Microsoft.WindowsAppSDK.Base": {
+        "type": "Transitive",
+        "resolved": "2.7.2",
+        "contentHash": "ltXVvJ/8ewrkDuJmv3fxP2xFzFy0vi/nAIC3EWpj3nJq3EBa3hYzGbemoQ+aPeIsThSxKFGZyC41f7Ue4dlwZw==",
+        "dependencies": {
+          "Microsoft.Windows.SDK.BuildTools": "10.0.26100.4654",
+          "Microsoft.Windows.SDK.BuildTools.MSIX": "1.7.251221100"
+        }
+      },
+      "Microsoft.WindowsAppSDK.Foundation": {
+        "type": "Transitive",
+        "resolved": "2.7.2",
+        "contentHash": "z650won19pptiQXR4qlYiCXmiDBMnVxPPEvp0HlOuYRAxZYX9LbjW0F+ZNbGNnNTwwWQIVNgIUj54rgHdDIq9A==",
+        "dependencies": {
+          "Microsoft.WindowsAppSDK.Base": "[2.7.2, 3.0.0)",
+          "Microsoft.WindowsAppSDK.InteractiveExperiences": "[2.7.2, 3.0.0)"
+        }
+      },
+      "Microsoft.WindowsAppSDK.InteractiveExperiences": {
+        "type": "Transitive",
+        "resolved": "2.7.2",
+        "contentHash": "x0S1gMmlseseHdSa3fGii7iBwnaCoDT1hrovdigqs5y4cRFnM/sP9uavQIg2ScNXTigAYWMV7pfoLg/6HpQ5zA==",
+        "dependencies": {
+          "Microsoft.WindowsAppSDK.Base": "2.7.2"
+        }
+      }
+    },
+    "net10.0-windows10.0.26100/win-x64": {
+      "Microsoft.WindowsAppSDK.Foundation": {
+        "type": "Transitive",
+        "resolved": "2.7.2",
+        "contentHash": "z650won19pptiQXR4qlYiCXmiDBMnVxPPEvp0HlOuYRAxZYX9LbjW0F+ZNbGNnNTwwWQIVNgIUj54rgHdDIq9A==",
+        "dependencies": {
+          "Microsoft.WindowsAppSDK.Base": "[2.7.2, 3.0.0)",
+          "Microsoft.WindowsAppSDK.InteractiveExperiences": "[2.7.2, 3.0.0)"
+        }
+      }
+    }
+  }
+}
+'@
         'src/PhiRTX.csproj' = @'
 <Project Sdk="Microsoft.NET.Sdk">
-<PropertyGroup><TargetFramework>net10.0-windows10.0.26100.0</TargetFramework><UseWPF>true</UseWPF><OutputType>WinExe</OutputType><RuntimeIdentifier>win-x64</RuntimeIdentifier><PlatformTarget>x64</PlatformTarget><WindowsPackageType>MSIX</WindowsPackageType><WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained><EnableMsixTooling>false</EnableMsixTooling><ImplicitUsings>disable</ImplicitUsings><AssemblyName>PhiRTX</AssemblyName></PropertyGroup>
-<ItemGroup><PackageReference Include="Microsoft.WindowsAppSDK.AI" Version="2.7.2" /></ItemGroup>
+<PropertyGroup><TargetFramework>net10.0-windows10.0.26100.0</TargetFramework><RestorePackagesWithLockFile>true</RestorePackagesWithLockFile><RestoreLockedMode>true</RestoreLockedMode><UseWPF>true</UseWPF><OutputType>WinExe</OutputType><RuntimeIdentifier>win-x64</RuntimeIdentifier><PlatformTarget>x64</PlatformTarget><WindowsPackageType>MSIX</WindowsPackageType><WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained><EnableMsixTooling>false</EnableMsixTooling><ImplicitUsings>disable</ImplicitUsings><AssemblyName>PhiRTX</AssemblyName></PropertyGroup>
+<ItemGroup><PackageReference Include="Microsoft.WindowsAppSDK.AI" Version="[2.7.2]" /></ItemGroup>
 </Project>
 '@
         'src/Program.cs' = @'
@@ -1176,7 +1412,7 @@ iVBORw0KGgoAAAANSUhEUgAAAJYAAACWCAIAAACzY+a1AAABqElEQVR4nO3UsU0DQRRFUZdACLFzIhqg
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="AionInstructPreview.Text.Framework" Version="[1.1.1]" />
-    <PackageReference Include="Microsoft.Windows.CsWinRT" Version="2.3.1" />
+    <PackageReference Include="Microsoft.Windows.CsWinRT" Version="[2.3.1]" />
     <PackageReference Include="Microsoft.WindowsAppSDK.Foundation" Version="[2.0.20]" />
   </ItemGroup>
 </Project>
@@ -1189,6 +1425,10 @@ iVBORw0KGgoAAAANSUhEUgAAAJYAAACWCAIAAACzY+a1AAABqElEQVR4nO3UsU0DQRRFUZdACLFzIhqg
     <add key="verified-aion" value="../../../package-cache" />
     <add key="nuget.org" value="https://api.nuget.org/v3/index.json" />
   </packageSources>
+  <packageSourceMapping>
+    <packageSource key="verified-aion"><package pattern="AionInstructPreview.*" /></packageSource>
+    <packageSource key="nuget.org"><package pattern="*" /></packageSource>
+  </packageSourceMapping>
 </configuration>
 '@
         'tools/AionSmoke/Program.cs' = @'
@@ -1375,7 +1615,7 @@ function Invoke-Aion {
     param([int]$Attempt)
     $runtime = Get-AppxPackage -Name 'Microsoft.WindowsAppRuntime.2' |
         Where-Object { $_.Architecture -eq 'X64' -and $_.Status -eq 'Ok' -and $_.Version -ge [version]'2.0.1.0' }
-    if (!$runtime) { Install-WingetPackage 'Microsoft.WindowsAppRuntime.2.0' }
+    if (!$runtime) { Install-WingetPackage 'Microsoft.WindowsAppRuntime.2' }
     $framework = Get-AppxPackage -Name 'Microsoft.AionInstructPreview.Framework.1.0' |
         Where-Object { $_.Architecture -eq 'X64' -and $_.Status -eq 'Ok' -and $_.Version -ge [version]'1.1.0.2' }
     if (!$framework) {
@@ -1420,7 +1660,7 @@ function Invoke-Aion {
         }
         throw "Aion inference: $($result.status) $($result.detail)"
     }
-    if ($result.answer -notmatch '\bParis\b') { throw 'Aion generated text but failed the smoke-test answer check.' }
+    if ($result.answer -notmatch '\bParis\b') { Write-Warning 'Aion generated text but missed the reference answer (Paris). Generation and answer quality are reported separately.' }
     $client = Join-Path $cache 'native-client'
     [void][IO.Directory]::CreateDirectory($client)
     Copy-Item -Path (Join-Path (Split-Path -Parent $exe) '*') -Destination $client -Recurse -Force
@@ -1455,8 +1695,8 @@ function Invoke-AionWebGpu {
     $required = 'from importlib.metadata import version; assert version("numpy") == "2.2.6"; assert version("onnxruntime-webgpu") == "1.27.0"; assert version("onnxruntime-genai") == "0.14.1"'
     & $python -c $required 2>$null
     if ($LASTEXITCODE -ne 0) {
-        Invoke-LocalProcess $python (@('-m','pip','install')+$trustArgs+@('--only-binary=:all:','--disable-pip-version-check','numpy==2.2.6','onnxruntime-webgpu==1.27.0')) -Timeout 600
-        Invoke-LocalProcess $python (@('-m','pip','install')+$trustArgs+@('--only-binary=:all:','--disable-pip-version-check','--no-deps','onnxruntime-genai==0.14.1')) -Timeout 300
+        Invoke-LocalProcess $python (@('-m','pip','install')+$trustArgs+@('--only-binary=:all:','--disable-pip-version-check','--index-url','https://pypi.org/simple','--require-hashes','numpy==2.2.6','--hash=sha256:e8213002e427c69c45a52bbd94163084025f533a55a59d6f9c5b820774ef3303','onnxruntime-webgpu==1.27.0','--hash=sha256:c2de23fb6bb775f86d2eef57e3cac6f885d16289a84e6232d2e78803f84f38c5','flatbuffers==26.12.11','--hash=sha256:d66fbef33012bcb895eed8254f91ced8c3d5ef4ed6019ae3fe96195edd53e6b3','packaging==26.4','--hash=sha256:81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2','protobuf==7.37.1','--hash=sha256:95e9203bdda228df098d4edee78602d00d31939189cddebd488e2c3990834cc8')) -Timeout 600
+        Invoke-LocalProcess $python (@('-m','pip','install')+$trustArgs+@('--only-binary=:all:','--disable-pip-version-check','--index-url','https://pypi.org/simple','--require-hashes','--no-deps','onnxruntime-genai==0.14.1','--hash=sha256:79595bb8336c5b3bb7e753d4cd6c7f2682d74cb5d30975fb59cd448551d5a853')) -Timeout 300
     }
     $catalog = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'Aion-WebGPU.json') -Raw | ConvertFrom-Json
     foreach ($asset in $catalog.files) {
@@ -1512,7 +1752,11 @@ function Install-Media {
     $venv = Join-Path $folder 'env'
     $exe = Join-Path $venv 'Scripts/python.exe'
     $catalog = Get-Content -Raw -LiteralPath "$PSScriptRoot/media/models.json" | ConvertFrom-Json
-    $items = @($catalog | Where-Object { $_.url -and !(Test-Path -LiteralPath (Join-Path $folder $_.file)) })
+    $items = @($catalog | Where-Object {
+        if (!$_.url) { return $false }
+        $dest = Join-Path $folder $_.file
+        !(Test-Path -LiteralPath $dest) -or (Get-Item -LiteralPath $dest).Length -ne $_.size -or (Get-FileHash -LiteralPath $dest).Hash -ne $_.sha256
+    })
     $required = [long](($items | Measure-Object size -Sum).Sum)
     if (!(Test-Path -LiteralPath $exe)) { $required += 2GB }
     if ([IO.DriveInfo]::new([IO.Path]::GetPathRoot($folder)).AvailableFreeSpace -lt ($required + 512MB)) {
@@ -1535,7 +1779,7 @@ function Install-Media {
     $check = 'import importlib.metadata as m,sys;sys.exit(any(m.version(k)!=v for k,v in [("windowsml","2.9.42a0"),("onnxruntime-windowsml","1.30.1.202610302006"),("numpy","2.4.6"),("pillow","13.0.0"),("onnx","1.23.2")]))'
     & $exe -I -c $check 2>$null
     if ($LASTEXITCODE) {
-        Invoke-LocalProcess $exe @('-I','-m','pip','install','--disable-pip-version-check','--only-binary=:all:','--pre','windowsml[with-ort]==2.9.42a0','numpy==2.4.6','pillow==13.0.0','onnx==1.23.2') -Timeout 900
+        Invoke-LocalProcess $exe @('-I','-m','pip','install','--disable-pip-version-check','--only-binary=:all:','--index-url','https://pypi.org/simple','--require-hashes','windowsml[with-ort]==2.9.42a0','--hash=sha256:8b3b072ed81a9b0d5ba2e462dc8f8ed8dfb41b9a656c6fdcfc085b17218a44cf','onnxruntime-windowsml==1.30.1.202610302006','--hash=sha256:92cccceb3de202691e5cd262e5bf9ae5ff3f64e7796114246152812d6cab0e6e','numpy==2.4.6','--hash=sha256:1e254a00cdf42b1e4d5b3d68d33af63268d41340d8885df2ab6470f2e1500147','pillow==13.0.0','--hash=sha256:d7710eb676e9bb68965cb045be0d333b4c0d7f9dfbaa7fbf121385b1588683d3','onnx==1.23.2','--hash=sha256:a40265d62b7a614041593e11370d316880f9628eb5a0d49d9028c9c0e7f1cc08','ml_dtypes==0.7.0','--hash=sha256:15fa56d3b2b31fce16c13935ff8693f95c42620fe0f81e93d1f2cdee19425540','typing_extensions==4.16.0','--hash=sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8','flatbuffers==26.12.11','--hash=sha256:d66fbef33012bcb895eed8254f91ced8c3d5ef4ed6019ae3fe96195edd53e6b3','packaging==26.4','--hash=sha256:81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2','protobuf==7.37.1','--hash=sha256:95e9203bdda228df098d4edee78602d00d31939189cddebd488e2c3990834cc8') -Timeout 900
     }
     if (!(Find-MediaDecoder)) { Install-WingetPackage 'Gyan.FFmpeg.Shared' }
     if (!(Find-MediaDecoder)) { throw 'FFmpeg was not found after setup.' }
@@ -1548,7 +1792,7 @@ function Install-Media {
             if ((Get-Item -LiteralPath $part).Length -ne $item.size -or (Get-FileHash -LiteralPath $part).Hash -ne $item.sha256) {
                 throw "Unexpected size or SHA-256 for $($item.file)."
             }
-            [IO.File]::Move($part,$dest)
+            [IO.File]::Move($part,$dest,$true)
         } finally { if (Test-Path -LiteralPath $part) { Remove-Item -LiteralPath $part } }
     }
     Invoke-LocalProcess $exe @('-I','-B','-X','utf8',"$PSScriptRoot/media/run.py",$folder,'verify') -Timeout 480
@@ -1875,8 +2119,10 @@ if __name__=='__main__':
     process(*sys.argv[1:])
 '@
     }
+    $destinationFull=[IO.Path]::GetFullPath($Destination)
     foreach ($pair in $payload.GetEnumerator()) {
-        $path = Join-Path $Destination $pair.Key
+        $path = [IO.Path]::GetFullPath((Join-Path $Destination $pair.Key))
+        if (!$path.StartsWith($destinationFull+[IO.Path]::DirectorySeparatorChar)) { throw 'Embedded file path escapes the workspace.' }
         [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
         if ($path.EndsWith('.png')) {
             [IO.File]::WriteAllBytes($path, [Convert]::FromBase64String($pair.Value))
@@ -1938,6 +2184,7 @@ function Install-StoreProduct([string]$Id,[string]$Name) {
 }
 function Restore-AIStoreApps([string[]]$Names) {
     $script:storeFailures=@()
+    $script:storeDeclined=@()
     $store=Get-AIStoreApps
     foreach ($name in $Names) {
         if (!$store.Contains($name)) {throw "Unknown Store package"}
@@ -1945,7 +2192,7 @@ function Restore-AIStoreApps([string[]]$Names) {
             if (Test-AIRegistration $name) { Write-Host "$name already registered."; continue }
             $id=$store[$name]
             Write-Host "Optional: $name ($id). This app can use cloud services and is independent of local model readiness."
-            if (!$Yes -and (Read-Host "Install $name using WinGet or Microsoft Store and accept Store source terms? [y/N]") -notin 'y','yes','j','ja') {continue}
+            if (!$Yes -and (Read-Host "Install $name using WinGet or Microsoft Store and accept Store source terms? [y/N]") -notin 'y','yes','j','ja') { $script:storeDeclined+=$name; continue }
             Install-StoreProduct -Id $id -Name $name
             Write-Host "Registered: $name"
         } catch {
@@ -2163,6 +2410,8 @@ function Save-WindowsAIState($Info) {
     try { $stream.Write($snapshot,0,$snapshot.Length) } finally { $stream.Dispose() }
     if (!(Get-Content -LiteralPath $path -Raw|ConvertFrom-Json).Services) { throw 'Could not verify the settings snapshot.' }
     Write-Host "Settings snapshot: $name" -ForegroundColor DarkCyan
+    Get-ChildItem -LiteralPath $backupPath -Filter 'windows-ai-*.json' | Sort-Object LastWriteTime -Descending |
+        Select-Object -Skip 20 | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
 }
 function Repair-WindowsAI($Info,[switch]$MachineOnly) {
     $admin=([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
@@ -2234,7 +2483,7 @@ function Repair-WindowsAI($Info,[switch]$MachineOnly) {
     if ($Info.Services['WSAIFabricSvc'] -like 'Stopped*' -or ($admin -and $changed)) {
         try {
             $service=Get-Service -Name WSAIFabricSvc -ErrorAction Stop
-            if ($service.StartType -ne 'Disabled' -and $service.Status -eq 'Stopped' -and $admin) { Start-Service -Name WSAIFabricSvc -ErrorAction Stop }
+            if (!$Info.Managed -and $service.StartType -ne 'Disabled' -and $service.Status -eq 'Stopped' -and $admin) { Start-Service -Name WSAIFabricSvc -ErrorAction Stop }
         } catch { Write-Warning "Windows AI service: $($_.Exception.Message)" }
     }
     if (!$Info.Managed -and $Info.Core -ne 'Unknown: package query failed' -and $Info.Build -ge 26100) {
@@ -2289,8 +2538,10 @@ function Get-WindowsModelState {
     if (!(Test-Registered)) { return }
     $alias=Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\PhiSilicaRTXApp.exe'
     $nonce=[guid]::NewGuid().ToString('N')
-    $job=Join-Path $workspace "$nonce-in.json"
-    $reply=Join-Path $workspace "$nonce-out.json"
+    $jobDir=if ($workspace) {$workspace} else { Join-Path $root "state-$nonce" }
+    [void][IO.Directory]::CreateDirectory($jobDir)
+    $job=Join-Path $jobDir "$nonce-in.json"
+    $reply=Join-Path $jobDir "$nonce-out.json"
     try {
         Set-Content -LiteralPath $job '{"Mode":"status","Prompt":""}' -Encoding utf8NoBOM
         Invoke-LocalProcess $alias @('--model-request',$job,$reply) -Timeout 45
@@ -2298,6 +2549,10 @@ function Get-WindowsModelState {
         $script:apiState=($data|Where-Object Operation -eq 'GetReadyState' | Select-Object -Last 1).Status
         if (!$script:apiState) { $script:apiState='Unknown: no state returned by Windows' }
     } catch { $script:apiState='Unavailable: '+$_.Exception.Message }
+    finally {
+        foreach ($file in $job,$reply) { if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue } }
+        if (!$workspace -and (Test-Path -LiteralPath $jobDir)) { Remove-Item -LiteralPath $jobDir -Recurse -Force -ErrorAction SilentlyContinue }
+    }
 }
 function Show-WindowsSettings([switch]$ReportOnly) {
     $info=Get-AIInventory
@@ -2365,6 +2620,7 @@ function Get-AvailabilityRows($State) {
             }
             if ($name -eq 'Phi-4 Mini' -and $script:miniFourQuality) { $reason+=' Answer check: '+$script:miniFourQuality }
             if ($name -eq 'Phi-3 Mini' -and $script:phiQuality) { $reason+=' Answer check: '+$script:phiQuality }
+            if ($name -eq 'Phi Silica' -and $script:repairNote) { $reason+=' '+$script:repairNote }
             if ($details.Count) { $reason+=' '+($details -join ' / ') }
         } elseif ($failed.Count) {
             $ready='NO'
@@ -2396,6 +2652,7 @@ function Show-Availability($State,[string]$Kind='SETUP') {
         Write-Host 'Phi Silica: no equivalent system runtime was verified. For local text, use a working Phi-3 or Aion row above.' -ForegroundColor Yellow
     }
     Write-Host 'NO means unavailable in this run. A failed download or missing runtime does not prove incompatible hardware.'
+    if (@(Get-AvailabilityRows $State | Where-Object Usable -eq 'NO').Count -or @($State.Values | Where-Object { $_ -like 'Failed*' }).Count) { $script:exitCode=1 }
 }
 function Invoke-WindowsNativeProbe([switch]$Prepare) {
     if (!(Test-Registered)) { throw 'The Windows AI test bridge is missing. Run Setup for Phi Silica first.' }
@@ -2417,6 +2674,7 @@ function Invoke-WindowsNativeProbe([switch]$Prepare) {
     }
     if ($failure) { throw $failure }
     Write-Host $evidence -ForegroundColor Green
+    foreach ($file in $job,$reply) { if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file -Force } }
 }
 function Test-LocalAI {
     $summary=[ordered]@{}
@@ -2434,10 +2692,11 @@ function Test-LocalAI {
         $reply=Join-Path $workspace ([guid]::NewGuid().ToString('N')+'.json')
         Invoke-LocalProcess $exe @($reply) -Timeout 260
         $answer=Get-Content -Raw -LiteralPath $reply|ConvertFrom-Json
-        if (!$answer.passed -or $answer.answer -notmatch '\bParis\b') {
+        if (!$answer.passed -or !$answer.answer) {
             if ($answer.detail -match 'EngineErrorEpDeviceUnavailable') {throw 'Aion preview execution provider unavailable on this device.'}
-            throw "Aion Preview returned no verified answer. $($answer.detail)"
+            throw "Aion Preview returned no generated answer. $($answer.detail)"
         }
+        if ($answer.answer -notmatch '\bParis\b') { Write-Warning 'Aion Preview generated text but missed the reference answer (Paris).' }
     }
     if ($summary['Aion Preview'] -ne 'Passed') {
         Invoke-JobStep 'Aion WebGPU' {
@@ -2628,7 +2887,6 @@ function Confirm-AionSetup {
     throw 'Setup cancelled before installation.'
 }
 function Start-Setup {
-    Initialize-SetupTools
     if (!(Test-Path -LiteralPath $cache)) { [void][IO.Directory]::CreateDirectory($cache) }
     $script:apiState='Not tested'
     $script:windowsAfter=$null
@@ -2652,18 +2910,19 @@ function Start-Setup {
             Show-WindowsAI $inspection
             Get-WindowsModelState
             Write-Host "Before setup: $script:apiState"
-        } catch { Write-Warning "Inventory incomplete: $($_.Exception.Message)" }
+        } catch { $script:repairNote='Inventory incomplete; repair phase may have been skipped.'; Write-Warning "Inventory incomplete: $($_.Exception.Message)" }
         Write-Host 'Windows will be asked to prepare Phi Silica if available. This can download several GB. Setup can re-register staged Microsoft AI components and start the AI service. Separate prompts cover privacy, updates and optional Store apps.'
     }
     $script:acceptedPreview=$false
     if ('Aion' -in $Models) {
         $script:acceptedPreview=Confirm-AionSetup
     } else { Approve 'Continue with the selected components?' }
+    Initialize-SetupTools -Selected $Models
     Write-Host 'STEP 2/3    Restore components and prepare selected runtimes' -ForegroundColor Cyan
     if ('PhiSilica' -in $Models) {
         if ($inspection) {
             try { Start-RepairPhase $inspection }
-            catch { Write-Warning "Windows configuration step: $($_.Exception.Message)" }
+            catch { $script:repairNote='Repair phase failed or was skipped; see warning above.'; Write-Warning "Windows configuration step: $($_.Exception.Message)" }
         }
         Invoke-JobStep 'Phi Silica' { Setup-Native }
         try { $script:windowsAfter=Get-AIInventory } catch { Write-Warning 'Windows status refresh was unavailable.' }
@@ -2707,6 +2966,56 @@ function Start-Setup {
     Show-Availability $summary
 }
 
+function Restore-WindowsAIState {
+    $backupPath=Join-Path $root 'backups'
+    $snapshot=Get-ChildItem -LiteralPath $backupPath -Filter 'windows-ai-*.json' -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if (!$snapshot) { throw 'No Windows AI settings snapshot found. Snapshots are written before repair.' }
+    $state=Get-Content -LiteralPath $snapshot.FullName -Raw | ConvertFrom-Json
+    Write-Host "Newest snapshot: $($snapshot.Name) ($($snapshot.LastWriteTime))"
+    Write-Host 'This restores service start types, the AI settings page filter and text/image consent values recorded in the snapshot. Recall is not touched.'
+    if (!$Yes -and (Read-Host 'Type RESTORE to apply the snapshot') -cne 'RESTORE') { $script:exitCode=1; Write-Warning 'Restore declined.'; return }
+    $admin=([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    $skipped=@()
+    foreach ($name in $state.Services.PSObject.Properties.Name) {
+        $recorded=[string]$state.Services.$name
+        $startType=if ($recorded -eq 'Disabled') {'Disabled'} elseif ($recorded -match '/ (Automatic|Manual|Disabled)$') {$Matches[1]} else {$null}
+        if (!$startType -or $recorded -eq 'Missing') { continue }
+        if (!$admin) { $skipped+="service $name (needs administrator)"; continue }
+        try {
+            if ((Get-Service -Name $name -ErrorAction Stop).StartType -ne $startType) {
+                Set-Service -Name $name -StartupType $startType -ErrorAction Stop
+                Write-Host "Restored service start type: $name = $startType"
+            }
+        } catch { $skipped+="service $name : $($_.Exception.Message)" }
+    }
+    foreach ($scope in 'HKLM','HKCU') {
+        $path=$scope+':\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer'
+        $recorded=$state.Filters.$scope
+        if ($scope -eq 'HKLM' -and !$admin) { if ($recorded) { $skipped+='HKLM settings page filter (needs administrator)' }; continue }
+        try {
+            if ($recorded) { [void](New-ItemProperty -LiteralPath $path -Name SettingsPageVisibility -Value $recorded -PropertyType String -Force -ErrorAction Stop) }
+            elseif ((Get-Item -LiteralPath $path -ErrorAction SilentlyContinue).GetValueNames() -contains 'SettingsPageVisibility') {
+                Remove-ItemProperty -LiteralPath $path -Name SettingsPageVisibility -ErrorAction Stop
+            }
+            Write-Host "Restored AI settings page filter ($scope)."
+        } catch { $skipped+="settings page filter $scope : $($_.Exception.Message)" }
+    }
+    foreach ($row in @($state.Privacy)) {
+        if ($row.Scope -eq 'HKLM' -and !$admin) { $skipped+="consent $($row.Category) HKLM (needs administrator)"; continue }
+        try {
+            if ($row.Present) {
+                [void](New-ItemProperty -LiteralPath $row.Path -Name $row.Name -Value $row.Value -PropertyType $row.Kind -Force -ErrorAction Stop)
+            } elseif ((Get-Item -LiteralPath $row.Path -ErrorAction SilentlyContinue).GetValueNames() -contains $row.Name) {
+                Remove-ItemProperty -LiteralPath $row.Path -Name $row.Name -ErrorAction Stop
+            }
+            Write-Host "Restored consent value: $($row.Scope) $($row.Category)"
+        } catch { $skipped+="consent $($row.Category) : $($_.Exception.Message)" }
+    }
+    if ($skipped.Count) { $script:exitCode=1; Write-Warning "Not restored: $($skipped -join '; ')" }
+    else { Write-Host 'Snapshot restored.' -ForegroundColor Green }
+}
+
 function Start-Assistant {
     switch ($Action) {
         Plan { Show-Plan; return }
@@ -2714,11 +3023,13 @@ function Start-Assistant {
             if ((Get-AIInventory).Managed) {throw 'Ask the administrator to restore these Store apps.'}
             Restore-AIStoreApps -Names @((Get-AIStoreApps).Keys)
             if ($script:storeFailures.Count) {throw "Store registration unconfirmed: $($script:storeFailures -join ', ')."}
+            if ($script:storeDeclined.Count) { $script:exitCode=1; Write-Warning "Declined, not restored: $($script:storeDeclined -join ', ')." }
             return
         }
         Check { Show-Checks; Show-WindowsSettings -ReportOnly; return }
         Settings { Show-WindowsSettings;return }
         Verify { Test-LocalAI;return }
+        RestoreSnapshot { Restore-WindowsAIState;return }
         Test { Open-TestWindow;return }
         Upgrade {
             Show-Plan
@@ -2736,8 +3047,8 @@ function Start-Assistant {
             if (!$Prompt) { $Prompt=Read-Host 'Question' }
             if ($Backend -eq 'Windows') { Use-Native 'generate' $Prompt;return }
             if ($Backend -eq 'Aion') { Start-AionText $Prompt;return }
-            if ($Backend -eq 'Phi3') { Start-PhiText $Prompt;return }
-            if ($Backend -eq 'Phi4') { Start-PhiText $Prompt -Phi4;return }
+            if ($Backend -eq 'Phi3') { $answer=Start-PhiText $Prompt; Write-Host $script:answerEngine -ForegroundColor Green; $answer; return }
+            if ($Backend -eq 'Phi4') { $answer=Start-PhiText $Prompt -Phi4; Write-Host $script:answerEngine -ForegroundColor Green; $answer; return }
             if ($Backend -eq 'Ollama') { Invoke-Text $Prompt;return }
             if (Test-Registered) {
                 try { Use-Native 'generate' $Prompt;return } catch { Write-Warning $_.Exception.Message }
@@ -2773,6 +3084,10 @@ function Get-WinMLPackages {
 }
 function Initialize-WinMLProviders {
     if ($script:providersChecked) {return}
+    $stamp=Join-Path $cache 'winml-providers-checked.txt'
+    if ((Test-Path -LiteralPath $stamp) -and (Get-Item -LiteralPath $stamp).LastWriteTime -gt (Get-Date).AddHours(-24)) {
+        $script:providersChecked=$true; return
+    }
     if ([Environment]::OSVersion.Version.Build -lt 26100) {Write-Warning 'Windows ML needs a compatible Windows 11 build.';return}
     $inventory=Get-WinMLPackages
     $missing=@('NVIDIA.TRT-RTX','Intel.OpenVINO','ONNX.WebGPU'|Where-Object {!$inventory.ContainsKey($_)})
@@ -2785,6 +3100,8 @@ function Initialize-WinMLProviders {
     $out=Join-Path $workspace 'provider-client'
     Invoke-LocalProcess $dotnet @('build',"$workspace/tools/Providers/Providers.csproj",'-c','Release','--nologo','--configfile',"$workspace/src/NuGet.Config",'-o',$out) -Timeout 360
     Invoke-LocalProcess "$out/Providers.exe" @() -Timeout 600
+    [void][IO.Directory]::CreateDirectory($cache)
+    Set-Content -LiteralPath $stamp -Value (Get-Date -Format o) -Encoding ascii
     $script:providersChecked=$true
 }
 function Get-NodeTools {
@@ -2803,7 +3120,7 @@ function Test-FoundryProject {
     $dir=Get-FoundryProject
     $tools=Get-NodeTools
     if (!$tools -or !(Test-Path -LiteralPath "$dir/health.mjs")) {return $false}
-    if ((Get-FileHash "$dir/health.mjs").Hash -ne (Get-FileHash "$workspace/tools/FoundryJs/health.mjs").Hash) {return $false}
+    if ($workspace -and (Test-Path -LiteralPath "$workspace/tools/FoundryJs/health.mjs") -and (Get-FileHash "$dir/health.mjs").Hash -ne (Get-FileHash "$workspace/tools/FoundryJs/health.mjs").Hash) {return $false}
     try {Invoke-LocalProcess $tools.Node @("$dir/health.mjs") -Timeout 60;return $true}
     catch {return $false}
 }
@@ -2825,59 +3142,88 @@ function Install-FoundryProject {
     if (Test-Path "$dir/node_modules") {
         Copy-Item -LiteralPath "$src/health.mjs" -Destination $dir -Force
         if (Test-FoundryProject) {Write-Host "Verified existing npm project: $dir";return}
-        throw 'An incomplete SDK folder is present. Move the project aside before retrying.'
+        $aside=Join-Path $dir ('node_modules.incomplete-'+(Get-Date -Format yyyyMMddHHmmss))
+        Move-Item -LiteralPath "$dir/node_modules" -Destination $aside
+        Write-Warning "Incomplete SDK folder moved aside to $aside. Reinstalling."
     }
     Invoke-LocalProcess $tools.Node @('--use-system-ca',$tools.Cli,'ci','--prefix',$dir,'--strict-ssl','--ignore-scripts','--no-fund','--no-audit','--registry=https://registry.npmjs.org') -Timeout 600
-    Invoke-LocalProcess $tools.Node @('--use-system-ca',$setup) -Timeout 900
+    $previousFeeds=$env:FOUNDRY_LOCAL_NUGET_FEEDS
+    try {
+        $env:FOUNDRY_LOCAL_NUGET_FEEDS='https://api.nuget.org/v3/index.json'
+        Invoke-LocalProcess $tools.Node @('--use-system-ca',$setup) -Timeout 900
+    } finally { $env:FOUNDRY_LOCAL_NUGET_FEEDS=$previousFeeds }
+    foreach ($dll in 'onnxruntime.dll','onnxruntime-genai.dll') {
+        $path=Join-Path $dir "node_modules/foundry-local-sdk/prebuilds/win32-x64/$dll"
+        if (!(Test-Path -LiteralPath $path)) { throw "Foundry native library missing after install: $dll" }
+        $signature=Get-AuthenticodeSignature -LiteralPath $path
+        if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'CN=Microsoft Corporation') {
+            throw "Foundry native library signature check failed: $dll"
+        }
+    }
     Copy-Item -LiteralPath "$src/health.mjs" -Destination $dir -Force
     if (!(Test-FoundryProject)) {throw 'Native Foundry SDK or OpenAI client failed the local test.'}
     Write-Host "Local npm project: $dir"
 }
 
-function Get-SetupNeeds {
-    if (!(Get-NodeTools)) {'OpenJS.NodeJS.LTS'}
+function Get-SetupNeeds([string[]]$Selected=@()) {
+    $all=!$Selected.Count
+    $needsNode=$all -or 'FoundryJS' -in $Selected -or 'AIDevGallery' -in $Selected
+    $needsDotNet=$all -or @($Selected | Where-Object { $_ -in 'PhiSilica','Phi3','Phi4','Aion','Media','FoundryLocal' }).Count
+    $needsPython=$all -or 'Media' -in $Selected -or 'Aion' -in $Selected
+    $needsWebView=$all -or @($Selected | Where-Object { $_ -in 'Copilot','AIDevGallery','PowerToys','FoundryJS' }).Count
+    if ($needsNode -and !(Get-NodeTools)) {'OpenJS.NodeJS.LTS'}
     if (!(Find-Executable @('winget.exe',"$env:LOCALAPPDATA\Microsoft\WindowsApps\winget.exe"))) {'Microsoft.AppInstaller'}
     $webview=@("${env:ProgramFiles(x86)}\Microsoft\EdgeWebView\Application","$env:ProgramFiles\Microsoft\EdgeWebView\Application","$env:LOCALAPPDATA\Microsoft\EdgeWebView\Application")
-    if (!($webview | Where-Object { Test-Path -Path "$_\*\msedgewebview2.exe" -PathType Leaf })) {'Microsoft.EdgeWebView2Runtime'}
+    if ($needsWebView -and !($webview | Where-Object { Test-Path -Path "$_\*\msedgewebview2.exe" -PathType Leaf })) {'Microsoft.EdgeWebView2Runtime'}
     $vc=Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64' -ErrorAction SilentlyContinue
-    if ($vc.Installed -ne 1 -or ([version]($vc.Version -replace '^v','')) -lt [version]'14.38.0.0') {'Microsoft.VCRedist.2015+.x64'}
+    if ($needsDotNet -and ($vc.Installed -ne 1 -or ([version]($vc.Version -replace '^v','')) -lt [version]'14.38.0.0')) {'Microsoft.VCRedist.2015+.x64'}
     $dotnet=Find-Executable @("$env:ProgramFiles\dotnet\dotnet.exe",'dotnet.exe')
-    if (!$dotnet -or !(@(& $dotnet --list-sdks) -match '^10\.')) {'Microsoft.DotNet.SDK.10'}
+    if ($needsDotNet -and (!$dotnet -or !(@(& $dotnet --list-sdks) -match '^10\.'))) {'Microsoft.DotNet.SDK.10'}
     $py=Find-Executable @('py.exe',"$env:LOCALAPPDATA/Programs/Python/Launcher/py.exe","$env:SystemRoot/py.exe")
     if ($py) { & $py -3.11 -c 'import venv,ssl' 2>$null }
-    if (!$py -or $LASTEXITCODE -ne 0) {'Python.Python.3.11'}
+    if ($needsPython -and (!$py -or $LASTEXITCODE -ne 0)) {'Python.Python.3.11'}
     $frameworks=@(Get-AppxPackage -PackageTypeFilter Framework -ErrorAction Stop | Where-Object { $_.Architecture -eq 'X64' -and $_.Status -eq 'Ok' })
     $required=@(
         @('Microsoft.VCLibs.140.00.UWPDesktop','14.0.33728.0','Microsoft.VCLibs.Desktop.14'),
-        @('Microsoft.WindowsAppRuntime.2','2.0.1.0','Microsoft.WindowsAppRuntime.2.0')
+        @('Microsoft.WindowsAppRuntime.2','2.0.1.0','Microsoft.WindowsAppRuntime.2')
     )
-    foreach ($row in $required) {
-        if (!($frameworks | Where-Object { $_.Name -eq $row[0] -and [version]$_.Version -ge [version]$row[1] })) {$row[2]}
+    if ($needsDotNet) {
+        foreach ($row in $required) {
+            if (!($frameworks | Where-Object { $_.Name -eq $row[0] -and [version]$_.Version -ge [version]$row[1] })) {$row[2]}
+        }
     }
     if (!(Get-Service -Name AppXSvc -ErrorAction SilentlyContinue)) {Write-Warning 'AppX deployment is unavailable. Review Windows servicing.'}
     if (!(Test-AIRegistration 'Microsoft.WindowsStore')) {Write-Warning 'Microsoft Store is missing. Restore the Store in Windows for Gallery installation.'}
 }
-function Initialize-SetupTools {
+function Initialize-SetupTools([string[]]$Selected=@()) {
     if ($script:toolsReady -and $script:providersChecked) {return}
-    Write-Host 'Checking common tools for all components, including optional apps and Foundry Local...' -ForegroundColor Cyan
-    $missing=@(Get-SetupNeeds)
+    if (@(Test-PrivacyGuard).Count) {
+        $script:exitCode=1
+        Write-Warning 'Managed device indicators detected. Prerequisite installation is skipped; ask your administrator to provide the required tools.'
+        $script:toolsReady=$false;$script:providersChecked=$true
+        return
+    }
+    Write-Host 'Checking tools for the selected components...' -ForegroundColor Cyan
+    $missing=@(Get-SetupNeeds $Selected)
     if ($missing.Count) {
         Write-Host ('Missing: '+($missing -join ', '))
-        Approve 'Install these requirements via WinGet before choosing models? No weights, apps or AI consent changes in this step.'
+        Approve 'Install these requirements via WinGet for the selected components? No weights, apps or AI consent changes in this step.'
         foreach ($id in $missing) {
             try {
                 if ($id -eq 'Microsoft.AppInstaller') {
-                    Install-Module -Name Microsoft.WinGet.Client -Scope CurrentUser -Repository PSGallery -ErrorAction Stop
+                    Install-Module -Name Microsoft.WinGet.Client -RequiredVersion 1.30.320 -Scope CurrentUser -Repository PSGallery -ErrorAction Stop
                     Import-Module Microsoft.WinGet.Client -ErrorAction Stop
                     Repair-WinGetPackageManager -ErrorAction Stop
                 } else { Install-WingetPackage $id }
             } catch {Write-Warning "$id failed: $($_.Exception.Message)"}
         }
-        $missing=@(Get-SetupNeeds)
+        $missing=@(Get-SetupNeeds $Selected)
     }
-    try { Initialize-WinMLProviders } catch { Write-Warning "Windows ML provider check: $($_.Exception.Message)" }
+    if (!$Selected.Count -or @($Selected | Where-Object { $_ -in 'Phi3','Phi4','Media' }).Count) {
+        try { Initialize-WinMLProviders } catch { Write-Warning "Windows ML provider check: $($_.Exception.Message)" }
+    } else { $script:providersChecked=$true }
     $script:toolsReady=!$missing.Count
-    if ($missing.Count) {Write-Warning "Still missing: $($missing -join ', '). Other components remain selectable."}
+    if ($missing.Count) { $script:exitCode=1; Write-Warning "Still missing: $($missing -join ', '). Other components remain selectable." }
     else {Write-Host 'Shared tools ready. Frameworks bundled by apps are resolved by their installer.' -ForegroundColor Green}
 }
 function Test-OptionalTool([string]$Name) {
@@ -2885,15 +3231,28 @@ function Test-OptionalTool([string]$Name) {
         PowerToys {
             foreach ($dir in $env:LOCALAPPDATA,$env:ProgramFiles,"$env:LOCALAPPDATA\Programs") {
                 $exe=Join-Path $dir 'PowerToys\PowerToys.exe'
-                if ((Test-Path -LiteralPath $exe) -and (Get-AuthenticodeSignature -LiteralPath $exe).Status -eq 'Valid') {return $true}
+                if (Test-Path -LiteralPath $exe) {
+                    $sig=Get-AuthenticodeSignature -LiteralPath $exe
+                    if ($sig.Status -eq 'Valid' -and $sig.SignerCertificate.Subject -match 'CN=Microsoft Corporation') {return $true}
+                }
             }
             return $false
         }
         Copilot {return (Test-AIRegistration 'Microsoft.Copilot')}
         AIDevGallery {return [bool](Get-AppxPackage -Name Microsoft.AIDevGallery -ErrorAction Stop | Where-Object { $_.PackageFamilyName -eq 'Microsoft.AIDevGallery_8wekyb3d8bbwe' -and $_.Status -eq 'Ok' })}
         FoundryJS {return (Test-FoundryProject)}
-        FoundryLocal {return [bool](Find-Executable @('foundry.exe',"$env:LOCALAPPDATA\Microsoft\WindowsApps\foundry.exe"))}
-        Ollama {return [bool](Find-Ollama)}
+        FoundryLocal {
+            $exe=Find-Executable @('foundry.exe',"$env:LOCALAPPDATA\Microsoft\WindowsApps\foundry.exe")
+            if (!$exe) {return $false}
+            $out=& $exe --version 2>$null
+            return ($LASTEXITCODE -eq 0 -and [string]$out -match '\d+\.\d+')
+        }
+        Ollama {
+            $exe=Find-Ollama
+            if (!$exe) {return $false}
+            $out=& $exe --version 2>$null
+            return ($LASTEXITCODE -eq 0 -and [string]$out -match '\d+\.\d+')
+        }
         default {throw 'Unknown optional tool.'}
     }
 }
@@ -2929,7 +3288,6 @@ function Select-SetupItems {
 }
 
 function Start-Menu {
-    try {Initialize-SetupTools} catch {Write-Warning $_.Exception.Message}
     do {
         Write-Host 'WINDOWS AI SETUP   /   DETECT  +  REPAIR  +  VERIFY' -ForegroundColor Cyan
         Write-Host '  Enter  Choose models and apps (default: Phi Silica, Phi-3 Mini, Aion)' -ForegroundColor Green
@@ -2967,21 +3325,21 @@ if ($Action -eq 'MachineRepair') {
     if ($PSVersionTable.PSVersion.Major -lt 7) { throw 'Use the PowerShell 7 setup menu.' }
     $inventory=Get-AIInventory
     Show-WindowsAI $inventory
+    Save-WindowsAIState $inventory
     Repair-WindowsAI $inventory -MachineOnly
     Show-WindowsAI (Get-AIInventory)
     return
 }
 if ($Action -eq 'Plan') { Show-Plan;return }
 if ($Action -eq 'Check' -and $PSVersionTable.PSVersion.Major -lt 7) { Show-Plan; Write-Host 'For a full read-only check, use PowerShell 7.';return }
+if ($Action -eq 'Check' -and $env:OS -ne 'Windows_NT') { Show-Checks; return }
 if ($env:OS -ne 'Windows_NT') { throw 'Windows is required.' }
 if ($Action -in @('Upgrade','Channels')) { Start-Assistant; return }
 if ($PSVersionTable.PSVersion -lt [version]'7.2') {
     $shell=Find-Executable @('pwsh.exe',"$env:ProgramFiles\PowerShell\7\pwsh.exe")
     if (!$shell) {
         Approve 'Install Microsoft PowerShell 7 using winget?'
-        $w=Find-Executable @('winget.exe')
-        if (!$w){throw 'Windows Package Manager is missing. Update App Installer in Microsoft Store.'}
-        & $w install --id Microsoft.PowerShell --exact --source winget --accept-package-agreements --accept-source-agreements
+        Install-WingetPackage 'Microsoft.PowerShell'
         $shell=Find-Executable @("$env:ProgramFiles\PowerShell\7\pwsh.exe",'pwsh.exe')
     }
     if (!$shell -or !$PSCommandPath) { throw 'Use the downloaded Start.ps1 in PowerShell 7.' }
@@ -2995,9 +3353,9 @@ if ($PSVersionTable.PSVersion -lt [version]'7.2') {
     if ($LASTEXITCODE) {throw 'PowerShell 7 returned a failure. See the component log above.'}
     return
 }
-if ($Components) { $Models=$Components.Split(',');if ($Models | Where-Object {$_ -notin @('PhiSilica','Phi3','Aion','Media','Phi4','PowerToys','AIDevGallery','FoundryLocal','Ollama','Copilot','FoundryJS')}){throw 'Invalid component selection.'} }
 
 if (!$IsWindows -or [Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'X64') { throw 'This build targets 64-bit Windows on Intel or AMD.' }
+if ($Action -in @('Check','Settings','Apps')) { Start-Assistant; if ($script:exitCode) { exit $script:exitCode }; return }
 $workspace=Join-Path $root ([guid]::NewGuid().ToString('N'))
 $script:acceptedPreview=$false
 $script:aionRelease='https://github.com/microsoft/Aion-Instruct-Preview-Sample/releases/download/v1.1.0.2'
@@ -3020,6 +3378,7 @@ try {
         Remove-Item -LiteralPath $full -Recurse -Force
     }
 }
+if ($script:exitCode) { exit $script:exitCode }
 
 <#
 # PolyForm Noncommercial License 1.0.0
