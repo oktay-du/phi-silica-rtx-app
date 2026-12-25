@@ -1,10 +1,57 @@
+<div align="center">
+
 # Windows AI setup and repair
 
-Check Windows for missing AI components, restore what is available and test **Phi Silica**, **Phi-3 Mini** and **Aion** independently. Start the guided setup from one PowerShell file. The optional test window lets you check a model without installing a separate chat app.
+**Check Windows for missing AI components, restore what is available, and test Phi Silica, Phi-3 Mini, Phi-4 Mini and Aion independently — from one PowerShell file.**
+
+[![Latest release](https://img.shields.io/github/v/release/oktay-du/phi-silica-rtx-app)](https://github.com/oktay-du/phi-silica-rtx-app/releases)
+[![Security and release checks](https://github.com/oktay-du/phi-silica-rtx-app/actions/workflows/security.yml/badge.svg)](https://github.com/oktay-du/phi-silica-rtx-app/actions/workflows/security.yml)
+[![Platform: Windows 11 x64](https://img.shields.io/badge/platform-Windows%2011%20x64-blue)](#installation-details)
+[![License: PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-lightgrey)](LICENSE)
+
+[**Download Start.ps1**](https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.6/Start.ps1) · [Quick start](#quick-start) · [What each result means](#what-each-result-means) · [PowerShell examples](#powershell-examples) · [Security](SECURITY.md)
+
+</div>
 
 ![Windows AI setup in PowerShell, from detection to the final per-model summary](images/windows-setup.gif)
 
 *Illustrated setup using simulated device states. [View the menu](images/menu.png) · [See the example results](images/result.png)*
+
+## Why this tool
+
+Windows AI availability is hard to read from Settings alone: a package can be installed while no model session opens, a fallback can answer while the native API stays unavailable, and removal tools can leave services and registrations behind. This tool separates those states instead of blending them into one green checkmark.
+
+| | |
+| --- | --- |
+| **Honest per-model results** | Phi Silica, Phi-3 Mini, Phi-4 Mini and Aion are tested independently with a real generation probe. The final summary shows **YES**, **NO** or **NOT TESTED**, the runtime that answered and the reason. A DirectML, CPU, Ollama or WebGPU fallback is labelled as a fallback and never reported as native Phi Silica or as unlocking a Windows feature. |
+| **Consent before installation** | Nothing is installed before you choose components and confirm. Only the requirements of your selection are checked and installed. Confirmation prompts default to **No**. |
+| **Pinned, verified downloads** | Model weights are revision-pinned and hash-verified file by file. Winget installs try a pinned version first, Python packages install with `--require-hashes`, NuGet restores run in locked mode, and the release asset itself is hash-pinned in this README and attested by CI. |
+| **Repair with a way back** | Before machine repair, the affected service, page-filter and privacy values are saved to a local snapshot. `-Action RestoreSnapshot` restores them. Recall settings are never changed. |
+| **One file, no chat app needed** | The guided setup, diagnostics, model tests and the optional test window all start from the single `Start.ps1`. Foundry Local CLI and the Foundry JS SDK stay independently optional. |
+
+## What's new in 1.2.6
+
+- Component selection and consent now happen before any prerequisite is installed, and confirmation prompts default to No.
+- Failed `Setup`, `Verify` and `Prereqs` runs exit non-zero, so unattended runs can rely on the exit code.
+- Dependencies are pinned end to end: winget versions with an explicit fallback warning, pip `--require-hashes`, NuGet lock files with locked restore, and the Foundry native installer restricted to nuget.org with Microsoft signature checks.
+- The Ollama `phi3:mini` digest is verified after pull; a mismatch is not used.
+- New `-Action RestoreSnapshot` restores service start types, the AI settings page filter and consent values from the newest repair snapshot, without touching Recall.
+- Read-only `Check` no longer takes the workspace lock, `Plan` and `Check` report honestly off Windows, and PhiMini answers are cut at hallucinated follow-up turns.
+- The current `Microsoft.WindowsAppRuntime.2` winget ID replaces the deprecated `.2.0` package.
+
+Full notes: [release v1.2.6](https://github.com/oktay-du/phi-silica-rtx-app/releases/tag/v1.2.6).
+
+## Contents
+
+- [Quick start](#quick-start)
+- [What Windows setup checks](#what-windows-setup-checks)
+- [What each result means](#what-each-result-means)
+- [Windows Update and hardware](#windows-update-and-hardware)
+- [Test individual models](#test-individual-models)
+- [Installation details](#installation-details)
+- [Store troubleshooting](#store-troubleshooting)
+- [PowerShell examples](#powershell-examples)
+- [License](#license)
 
 ## Quick start
 
@@ -24,6 +71,20 @@ Open PowerShell on Windows x64, paste this line and press **Enter**. It download
 
 ```powershell
 $app = Join-Path $env:TEMP "$([guid]::NewGuid()).ps1"; iwr -UseBasicParsing 'https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.6/Start.ps1' -OutFile $app -ErrorAction Stop; if ((Get-FileHash $app).Hash -eq '221243B70E5740961A7FCA76422B168C1668482F19082D6EC8E105DA4BFD6537') { & $app } else { throw 'Download verification failed' }
+```
+
+### Verify the download yourself
+
+The pinned release is `v1.2.6`. Its `Start.ps1` SHA-256 is:
+
+```text
+221243B70E5740961A7FCA76422B168C1668482F19082D6EC8E105DA4BFD6537
+```
+
+With the [GitHub CLI](https://cli.github.com/) you can also verify the build attestation that CI created for the tagged release:
+
+```powershell
+gh attestation verify .\Start.ps1 -R oktay-du/phi-silica-rtx-app
 ```
 
 ### First launch
