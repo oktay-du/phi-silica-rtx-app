@@ -2,7 +2,7 @@
 
 **Repair Windows AI services.** Bring back missing AI apps and components after a cleanup or uninstall. Restore supported services, reinstall available packages and test the models on your PC.
 
-[Download for Windows x64 · v1.2.12](https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.12/phi-1.2.12-Updater-1.2.12-win-x64.exe) · [Project website](https://oktay-du.github.io/DNA-Workbench-Suite/phi-silica-rtx-app/) · [Release notes](https://github.com/oktay-du/phi-silica-rtx-app/releases/tag/v1.2.12) · [SHA-256](https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.12/SHA256SUMS.txt)
+[Download for Windows x64 · v1.2.12](https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.12/phi-silica-rtx-app-1.2.12-x64.exe) · [Project website](https://oktay-du.github.io/DNA-Workbench-Suite/phi-silica-rtx-app/) · [Release notes](https://github.com/oktay-du/phi-silica-rtx-app/releases/tag/v1.2.12) · [SHA-256](https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.12/SHA256SUMS.txt)
 
 ![Phi Silica RTX desktop tour showing windows ai overview, text tools, media tools, settings](docs/images/phi-tour.gif)
 
