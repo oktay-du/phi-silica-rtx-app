@@ -1,8 +1,8 @@
 # Phi Silica RTX
 
-**See which Windows AI tools work.** Check local AI capabilities, test each model separately and use text, OCR and media tools from one Windows desktop app.
+**Repair Windows AI services.** Bring back missing AI apps and components after a cleanup or uninstall. Restore supported services, reinstall available packages and test the models on your PC.
 
-[Download for Windows x64 · v1.2.12](https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.12/phi-1.2.12-Matrix-Updater-1.4.3-win-x64.exe) · [Project website](https://oktay-du.github.io/phi-silica-rtx-app/) · [Release notes](https://github.com/oktay-du/phi-silica-rtx-app/releases/tag/v1.2.12) · [SHA-256](https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.12/SHA256SUMS.txt)
+[Download for Windows x64 · v1.2.12](https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.12/phi-1.2.12-Matrix-Updater-1.4.3-win-x64.exe) · [Project website](https://oktay-du.github.io/DNA-Workbench-Suite/phi-silica-rtx-app/) · [Release notes](https://github.com/oktay-du/phi-silica-rtx-app/releases/tag/v1.2.12) · [SHA-256](https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.12/SHA256SUMS.txt)
 
 ![Phi Silica RTX desktop tour showing windows ai overview, text tools, media tools, settings](docs/images/phi-tour.gif)
 
@@ -20,7 +20,7 @@ Use Windows 11 x64. The app bundles its automation runtime. Optional model downl
 
 ## What's new in 1.2.12
 
-- **Check before setup.** Inspect the Windows build, packages and runtime availability. Review the proposed changes before installing or repairing components.
+- **Restore removed Windows AI components.** Review missing packages and disabled services, then confirm the repair. Setup saves a settings snapshot before machine changes. Windows controls which packages are available for your build, hardware and region.
 - **Verify each model.** Test Phi Silica through the Windows API, Phi-3 Mini and Phi-4 Mini through Windows ML, and Aion through its preview runtime. Availability varies by hardware and Windows build.
 - **Work with text.** Use chat, summaries, rewrites, structured output and embeddings when supported. A successful generation test is distinct from a package being installed.
 - **Read and edit media.** Recognize text, transcribe audio, remove backgrounds, enlarge images or erase a masked area. Choose the tool, review input and output paths and install optional dependencies as needed.
