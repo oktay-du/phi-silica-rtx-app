@@ -1,16 +1,22 @@
 #Requires -Version 5.1
-# Phi Silica RTX App 1.2.6 | PolyForm Noncommercial 1.0.0
+# Phi Silica RTX App 1.2.12 | PolyForm Noncommercial 1.0.0
 [CmdletBinding()]
 param(
- [ValidateSet('Menu','Check','Prereqs','Setup','Full','Ask','Open','Media','Plan','Upgrade','Channels','OCR','Apps','Verify','Test','Settings','RestoreApps','MachineRepair','RestoreSnapshot')][string]$Action='Menu',
+ [ValidateSet('Menu','Check','Prereqs','Setup','Full','Ask','Text','Open','Media','Plan','Upgrade','Channels','OCR','Apps','Verify','Test','Settings','RestoreApps','MachineRepair','RestoreSnapshot')][string]$Action='Menu',
  [ValidateSet('Auto','Windows','Phi3','Phi4','Ollama','Aion')][string]$Backend='Auto',
  [ValidateSet('PhiSilica','Phi3','Aion','Media','Phi4','PowerToys','AIDevGallery','FoundryLocal','Ollama','Copilot','FoundryJS')][string[]]$Models=@('PhiSilica','Phi3','Aion'),
  [switch]$AcceptAionLicense,
+ [ValidateSet('generate','summarize','rewrite','structured','table','embed','context','prompt-length','stream')][string]$Operation='generate',
+ [string]$Schema, [string]$FollowUp,
  [string]$Prompt,
  [string]$InputFile, [string]$OutputFile, [string]$Mask,
  [ValidateSet('speech','cutout','scale','erase')][string]$Tool,
  [ValidateSet('en','de','fr','it','tr','es')][string]$Language='en',
  [string]$Components,
+ [ValidateSet('Auto','dml','cpu')][string]$ComputeBackend='Auto',
+ [string]$SnapshotName,
+ [ValidateSet('All','Services','Filters','Privacy')][string]$RestoreGroup='All',
+ [switch]$PreviewOnly,
  [switch]$RepairDisabled,
  [switch]$Yes
 )
@@ -39,15 +45,107 @@ function Find-Executable([string[]]$Names) {
         if ($resolved) { return $resolved.Source }
     }
 }
-function Invoke-LocalProcess([string]$File, [string[]]$Arguments, [int]$Timeout=240) {
+function Assert-DirectGpu {
+    if (($null -ne $env:APP_CONTROL_GPU_POLICY -and $env:APP_CONTROL_GPU_POLICY -cne 'standalone') -or $env:PHI_V1_MODEL_PORT -match '^0*8091$') {
+        throw 'Managed GPU requires an external reservation. Direct inference deferred.'
+    }
+}
+
+function Initialize-PhiAdapter {
+    if ('PhiAdapterBudget' -as [type]) { return }
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class PhiAdapterBudget {
+    [DllImport("dxgi.dll", ExactSpelling=true)]
+    static extern int CreateDXGIFactory1(ref Guid iid, out IntPtr factory);
+    [StructLayout(LayoutKind.Sequential)]
+    struct Info { public ulong Budget, Usage, AvailableForReservation, Reservation; }
+    [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]
+    struct Desc {
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst=128)] public string Name;
+        public uint Vendor, Device, Subsystem, Revision;
+        public UIntPtr VideoMemory, SystemMemory, SharedMemory;
+        public ulong Luid;
+        public uint Flags;
+    }
+    delegate int EnumAdapter(IntPtr factory, uint index, out IntPtr adapter);
+    delegate int GetDesc(IntPtr adapter, out Desc desc);
+    delegate int Query(IntPtr adapter, uint node, uint group, out Info info);
+    static T Method<T>(IntPtr instance, int slot) where T : Delegate {
+        return Marshal.GetDelegateForFunctionPointer<T>(Marshal.ReadIntPtr(Marshal.ReadIntPtr(instance), slot * IntPtr.Size));
+    }
+    public static string Check(ulong requiredBytes) {
+        Guid factoryId = new Guid("770aae78-f26f-4dba-a829-253c83d1b387");
+        Guid adapterId = new Guid("645967a4-1392-4310-a798-8053ce3e93fd");
+        IntPtr factory=IntPtr.Zero, adapter=IntPtr.Zero, adapter3=IntPtr.Zero;
+        try {
+            Marshal.ThrowExceptionForHR(CreateDXGIFactory1(ref factoryId, out factory));
+            // DirectML default device 0. IDXGIFactory1::EnumAdapters1, IDXGIAdapter1::GetDesc1.
+            Marshal.ThrowExceptionForHR(Method<EnumAdapter>(factory,12)(factory,0,out adapter));
+            Desc desc;
+            Marshal.ThrowExceptionForHR(Method<GetDesc>(adapter,10)(adapter,out desc));
+            if ((desc.Flags & 2) != 0) throw new Exception("Software adapter");
+            Marshal.ThrowExceptionForHR(Marshal.QueryInterface(adapter,in adapterId,out adapter3));
+            // IDXGIAdapter3::QueryVideoMemoryInfo for the local memory segment.
+            Info info;
+            Marshal.ThrowExceptionForHR(Method<Query>(adapter3,14)(adapter3,0,0,out info));
+            if (info.Budget <= info.Usage || info.Budget-info.Usage < requiredBytes)
+                throw new Exception("Insufficient local DXGI memory budget");
+            return String.Format("luid_0x{0:X8}_0x{1:X8}",desc.Luid>>32,(uint)desc.Luid);
+        } finally {
+            if(adapter3!=IntPtr.Zero) Marshal.Release(adapter3);
+            if(adapter!=IntPtr.Zero) Marshal.Release(adapter);
+            if(factory!=IntPtr.Zero) Marshal.Release(factory);
+        }
+    }
+}
+'@
+}
+
+function Get-PhiGpuEvidence([int]$ProcessId, $Rows) {
+    foreach ($row in $Rows) {
+        if ($row.Name -match "^pid_${ProcessId}_(luid_0x[0-9a-f]{8}_0x[0-9a-f]{8})_phys_\d+_eng_\d+_engtype_(Compute\w*|3D)$" -and [long]$row.RunningTime -gt 0) {
+            $Matches[1]
+        }
+    }
+}
+
+function Invoke-LocalProcess([string]$File, [string[]]$Arguments, [int]$Timeout=240, [string]$ExpectedGpu) {
     $psi=[Diagnostics.ProcessStartInfo]::new($File)
     $psi.UseShellExecute=$false
-    foreach($arg in $Arguments){[void]$psi.ArgumentList.Add($arg)}
+    if ($PSVersionTable.PSVersion.Major -ge 7) {
+        foreach($arg in $Arguments){[void]$psi.ArgumentList.Add($arg)}
+    } else {
+        # Windows PowerShell 5.1 bootstraps pwsh via winget on .NET Framework.
+        # Only fixed, unquoted winget tokens are supported before the handoff.
+        if ((Split-Path -Leaf $File) -ne 'winget.exe' -or @($Arguments -notmatch '^[a-zA-Z0-9._-]+$').Count) {
+            throw 'Use PowerShell 7 for this command.'
+        }
+        $psi.Arguments = $Arguments -join ' '
+    }
     if (!(Test-Path -LiteralPath $File -PathType Leaf)) { throw 'Missing executable for this step.' }
     $child=[Diagnostics.Process]::Start($psi)
     try {
-        if (!$child.WaitForExit($Timeout*1000)) {
-            $child.Kill($true)
+        $remaining=$Timeout*1000
+        if ($ExpectedGpu) {
+            $timer=[Diagnostics.Stopwatch]::StartNew()
+            $observed=@()
+            while (!$child.WaitForExit(350) -and $timer.ElapsedMilliseconds -lt $Timeout*1000) {
+                try {
+                    $rows=Get-CimInstance -ClassName Win32_PerfRawData_GPUPerformanceCounters_GPUEngine -Filter "Name LIKE 'pid_$($child.Id)[_]%'" -OperationTimeoutSec 2 -ErrorAction Stop
+                    if (!$child.HasExited) { $observed+=@(Get-PhiGpuEvidence $child.Id $rows) }
+                } catch { break }
+            }
+            $remaining=[Math]::Max(0, [int]($Timeout*1000-$timer.ElapsedMilliseconds))
+            $ids=@($observed | Sort-Object -Unique)
+            $script:phiGpuEvidence=if ($ids.Count -eq 1 -and $ids[0] -eq $ExpectedGpu) {
+                "observed $ExpectedGpu"
+            } elseif ($ids.Count) { "adapter mismatch or ambiguous activity ($($ids -join ', '))" }
+            else { 'GPU unverified' }
+        }
+        if (!$child.WaitForExit($remaining)) {
+            if ($PSVersionTable.PSVersion.Major -ge 7) { $child.Kill($true) } else { $child.Kill() }
             throw "$(Split-Path -Leaf $File) timed out after $Timeout s."
         }
         if ($child.ExitCode) { throw "$(Split-Path -Leaf $File) failed with code $($child.ExitCode)." }
@@ -152,13 +250,23 @@ function Invoke-PhiWinML([string]$Question,[string]$Device,[switch]$Phi4) {
     $exe=Join-Path $location 'bin-1.2/PhiMini.exe'
     $modelDir=Join-Path $location 'model'
     if (!(Test-Path -LiteralPath $exe) -or !(Test-Path -LiteralPath "$modelDir/model.onnx.data")) {throw "Windows ML client or $label weights missing. Choose this model in Setup."}
-    if (!(Test-PhiMiniCurrent (Join-Path $location 'bin-1.2'))) { Install-PhiWinML -Phi4:$Phi4 }
+    $expectedGpu=''
+    $script:phiGpuEvidence='GPU unverified'
+    if ($Device -eq 'dml') { Assert-DirectGpu }
+    if (!(Test-PhiMiniCurrent (Join-Path $location 'bin-1.2'))) {
+        throw 'Windows ML client revision differs. Review the existing provider and choose Setup explicitly to update it.'
+    }
     $uid=[guid]::NewGuid().ToString('N')
     $questionFile=Join-Path $workspace "$uid-prompt.txt"
     $reply=Join-Path $workspace "$uid-reply.json"
     try {
         Set-Content -LiteralPath $questionFile -Value $Question -Encoding utf8NoBOM -NoNewline
-        try { Invoke-LocalProcess $exe @($questionFile,$reply,$Device,$modelDir) -Timeout 240 }
+        if ($Device -eq 'dml') {
+            Initialize-PhiAdapter
+            $bytes=(Get-Item -LiteralPath "$modelDir/model.onnx.data").Length
+            $expectedGpu=[PhiAdapterBudget]::Check($bytes+512MB)
+        }
+        try { Invoke-LocalProcess $exe @($questionFile,$reply,$Device,$modelDir) -Timeout 240 -ExpectedGpu $expectedGpu }
         catch {
             if (Test-Path -LiteralPath $reply) { throw (Get-Content -Raw -LiteralPath $reply|ConvertFrom-Json).error }
             throw
@@ -166,15 +274,18 @@ function Invoke-PhiWinML([string]$Question,[string]$Device,[switch]$Phi4) {
         $res=Get-Content -LiteralPath $reply -Raw|ConvertFrom-Json
         if (!$res.answer -or $res.mode -ne $Device) {throw 'Empty or unexpected Windows ML response.'}
         $script:answerEngine="$label / Windows ML / $Device"
+        if ($Device -eq 'dml') { $script:answerEngine+=" / $script:phiGpuEvidence" }
         return $res.answer.Trim()
     } finally { foreach ($file in $questionFile,$reply) { if (Test-Path -LiteralPath $file) {Remove-Item -LiteralPath $file -Force} } }
 }
 function Start-PhiText([string]$Question,[switch]$Phi4) {
-    foreach ($device in 'dml','cpu') {
+    $devices=if ($ComputeBackend -eq 'Auto') {@('dml','cpu')} else {@($ComputeBackend)}
+    foreach ($device in $devices) {
         try {
             return Invoke-PhiWinML $Question $device -Phi4:$Phi4
         } catch { Write-Warning $_.Exception.Message }
     }
+    if ($ComputeBackend -ne 'Auto') {throw "Selected backend unavailable: $ComputeBackend"}
     if ($Phi4) {throw 'Phi-4 Mini failed on DirectML and CPU. Check the model cache and driver.'}
     if (!(Test-Ollama)) {throw 'Windows ML failed and Ollama is offline. Retry Setup for Phi-3.'}
     Invoke-Text $Question
@@ -188,7 +299,8 @@ function Test-PhiMini([switch]$Setup,[switch]$Phi4) {
     if ($Setup) {
         try { Install-PhiWinML -Phi4:$Phi4 } catch { $summary[$installKey]='Failed: '+$_.Exception.Message;Write-Warning $_.Exception.Message }
     }
-    foreach ($device in 'dml','cpu') {
+    $devices=if ($ComputeBackend -eq 'Auto') {@('dml','cpu')} else {@($ComputeBackend)}
+    foreach ($device in $devices) {
         $label=if ($device -eq 'dml'){'WinML DirectML'}else{'WinML CPU'}
         $label=$prefix+$label
         Invoke-JobStep $label {
@@ -204,7 +316,7 @@ function Test-PhiMini([switch]$Setup,[switch]$Phi4) {
         }
         if ($summary[$label] -like 'Failed: Windows ML client or Phi-* weights missing*') {break}
     }
-    if ($Phi4) {$script:phiQuality=$previousQuality;return}
+    if ($Phi4 -or $ComputeBackend -ne 'Auto') {$script:phiQuality=$previousQuality;return}
     Invoke-JobStep 'Ollama' {
         if ($Setup) {Enable-LocalText}
         if (!(Test-Ollama)){throw 'Ollama is offline.'}
@@ -244,6 +356,7 @@ function Enable-LocalText {
     }
 }
 function Invoke-Text([string]$Question) {
+    Assert-DirectGpu
     if ([string]::IsNullOrWhiteSpace($Question)) { throw 'Enter a question.' }
     $body=@{model=$model;prompt=$Question;stream=$false;keep_alive=0;options=@{num_predict=256}}|ConvertTo-Json -Compress
     $reply=Invoke-RestMethod -MaximumRedirection 0 "$server/api/generate" -Method Post -NoProxy -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($body)) -TimeoutSec 240
@@ -310,6 +423,32 @@ function Get-ChannelAdvice([int]$Build, [bool]$PreviewRequired=$false) {
     return 'Stable Windows Update. A channel change will not add missing hardware.'
 }
 function Show-Plan {
+    if ($Components) {
+        $gb=0.0
+        $unknown=0
+        Write-Host "Target: $root"
+        foreach ($model in $Models) {
+            $size=switch ($model) {'Phi3'{2.14} 'Phi4'{3.44} default{0}}
+            if ($size) {$gb+=$size} else {$unknown++}
+            $source=switch ($model) {
+                'PhiSilica' {'Windows AI / Windows Update'}
+                'Phi3' {'Microsoft Phi-3 Mini / Windows ML'}
+                'Phi4' {'Microsoft Phi-4 Mini / Windows ML'}
+                'Media' {'Python packages and media files'}
+                'Aion' {'Microsoft Preview / license required'}
+                default {'External app / separate installer'}
+            }
+            $amount=if ($size) {"about $size GB"}else{'Size not available in advance'}
+            Write-Host "$model · $source · $amount"
+        }
+        Write-Host "Known model sizes total about $gb GB. Packages with unknown size: $unknown. Allow extra space for runtimes and cache."
+        if ($IsWindows) {
+            $drive=Get-PSDrive -Name ([IO.Path]::GetPathRoot($root).Substring(0,1)) -ErrorAction SilentlyContinue
+            if ($null -ne $drive.Free) {Write-Host ('Free: {0:N1} GiB' -f ($drive.Free/1GB))}
+        }
+        Write-Host 'System repairs may require administrator privileges and a restart.'
+        return
+    }
     if ($env:OS -eq 'Windows_NT') {
         $build=[Environment]::OSVersion.Version.Build
         Write-Host "WINDOWS AI SETUP   /   Windows build $build" -ForegroundColor Cyan
@@ -376,13 +515,13 @@ function Start-ChannelHelper {
         '2' { Start-Process 'https://github.com/abbodi1406/offlineinsiderenroll' }
     }
 }
-function Use-Native([string]$Mode,[string]$Text) {
+function Use-Native([string]$Mode,[string]$Text,[string]$JsonSchema,[string]$NextPrompt) {
     if (!(Test-Registered)) { throw 'The Phi Silica test bridge is missing. Use Setup first.' }
     $alias=Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\PhiSilicaRTXApp.exe'
     $id=[guid]::NewGuid().ToString('N')
     $job=Join-Path $workspace "$id-in.json"
     $reply=Join-Path $workspace "$id-out.json"
-    Set-Content -LiteralPath $job -Value (@{Mode=$Mode;Prompt=$Text}|ConvertTo-Json -Compress) -Encoding utf8NoBOM
+    Set-Content -LiteralPath $job -Value (@{Mode=$Mode;Prompt=$Text;Schema=$JsonSchema;FollowUp=$NextPrompt}|ConvertTo-Json -Compress) -Encoding utf8NoBOM
     Invoke-LocalProcess $alias @('--model-request',$job,$reply) -Timeout 320
     $checks=Get-Content -Raw -LiteralPath $reply | ConvertFrom-Json
     $result=$checks | Where-Object Operation -eq $Mode | Select-Object -Last 1
@@ -392,6 +531,7 @@ function Use-Native([string]$Mode,[string]$Text) {
     $result.Text
 }
 function Start-AionText([string]$Text) {
+    Assert-DirectGpu
     if ([string]::IsNullOrWhiteSpace($Text)) { throw 'Enter a question.' }
     $nativeClient=Join-Path $cache 'native-client'
     $nativeExe=Join-Path $nativeClient 'AionSmoke.exe'
@@ -411,9 +551,7 @@ function Start-AionText([string]$Text) {
     $web=Join-Path $cache 'aion-webgpu'
     $exe=Join-Path $web 'venv/Scripts/python.exe'
     if (!(Test-Path -LiteralPath $exe)) {
-        if (!(Get-Command Invoke-AionWebGpu -ErrorAction SilentlyContinue)) { throw 'Run Full or choose Aion to install WebGPU.' }
-        Write-Host 'Aion preview unavailable. Installing the WebGPU fallback now...' -ForegroundColor Yellow
-        [void](Invoke-AionWebGpu)
+        throw 'Aion WebGPU is not installed. Select Aion in Setup first.'
     }
     if ([string]::IsNullOrWhiteSpace($Text)) { throw 'Enter a question.' }
     $req=Join-Path $workspace 'question.txt'
@@ -1543,6 +1681,28 @@ if __name__ == "__main__":
     result_path.write_text(json.dumps(result), encoding="utf-8")
     sys.exit(0 if result["passed"] else 1)
 '@
+        'tools/aion-webgpu-requirements.txt' = @'
+numpy==2.2.6 --hash=sha256:e8213002e427c69c45a52bbd94163084025f533a55a59d6f9c5b820774ef3303
+onnxruntime-webgpu==1.27.0 --hash=sha256:c2de23fb6bb775f86d2eef57e3cac6f885d16289a84e6232d2e78803f84f38c5
+flatbuffers==26.12.11 --hash=sha256:d66fbef33012bcb895eed8254f91ced8c3d5ef4ed6019ae3fe96195edd53e6b3
+packaging==26.4 --hash=sha256:81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2
+protobuf==7.37.1 --hash=sha256:95e9203bdda228df098d4edee78602d00d31939189cddebd488e2c3990834cc8
+'@
+        'tools/aion-genai-requirements.txt' = @'
+onnxruntime-genai==0.14.1 --hash=sha256:79595bb8336c5b3bb7e753d4cd6c7f2682d74cb5d30975fb59cd448551d5a853
+'@
+        'tools/media-requirements.txt' = @'
+windowsml[with-ort]==2.9.42a0 --hash=sha256:8b3b072ed81a9b0d5ba2e462dc8f8ed8dfb41b9a656c6fdcfc085b17218a44cf
+onnxruntime-windowsml==1.30.1.202610302006 --hash=sha256:92cccceb3de202691e5cd262e5bf9ae5ff3f64e7796114246152812d6cab0e6e
+numpy==2.4.6 --hash=sha256:1e254a00cdf42b1e4d5b3d68d33af63268d41340d8885df2ab6470f2e1500147
+pillow==13.0.0 --hash=sha256:d7710eb676e9bb68965cb045be0d333b4c0d7f9dfbaa7fbf121385b1588683d3
+onnx==1.23.2 --hash=sha256:a40265d62b7a614041593e11370d316880f9628eb5a0d49d9028c9c0e7f1cc08
+ml_dtypes==0.7.0 --hash=sha256:15fa56d3b2b31fce16c13935ff8693f95c42620fe0f81e93d1f2cdee19425540
+typing_extensions==4.16.0 --hash=sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8
+flatbuffers==26.12.11 --hash=sha256:d66fbef33012bcb895eed8254f91ced8c3d5ef4ed6019ae3fe96195edd53e6b3
+packaging==26.4 --hash=sha256:81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2
+protobuf==7.37.1 --hash=sha256:95e9203bdda228df098d4edee78602d00d31939189cddebd488e2c3990834cc8
+'@
         'tools/Install-Aion.ps1' = @'
 function Get-AionAsset {
     param([string]$Name, [string]$Sha256, [long]$Length)
@@ -1613,6 +1773,7 @@ function Install-AionFramework {
 
 function Invoke-Aion {
     param([int]$Attempt)
+    Assert-DirectGpu
     $runtime = Get-AppxPackage -Name 'Microsoft.WindowsAppRuntime.2' |
         Where-Object { $_.Architecture -eq 'X64' -and $_.Status -eq 'Ok' -and $_.Version -ge [version]'2.0.1.0' }
     if (!$runtime) { Install-WingetPackage 'Microsoft.WindowsAppRuntime.2' }
@@ -1668,6 +1829,7 @@ function Invoke-Aion {
 }
 
 function Invoke-AionWebGpu {
+    Assert-DirectGpu
     Show-Status 'FALLBACK' 'Trying Microsoft Aion ONNX with WebGPU.' Yellow
     $webRoot = Join-Path $cache 'aion-webgpu'
     $modelPath = Join-Path $webRoot 'model'
@@ -1695,8 +1857,8 @@ function Invoke-AionWebGpu {
     $required = 'from importlib.metadata import version; assert version("numpy") == "2.2.6"; assert version("onnxruntime-webgpu") == "1.27.0"; assert version("onnxruntime-genai") == "0.14.1"'
     & $python -c $required 2>$null
     if ($LASTEXITCODE -ne 0) {
-        Invoke-LocalProcess $python (@('-m','pip','install')+$trustArgs+@('--only-binary=:all:','--disable-pip-version-check','--index-url','https://pypi.org/simple','--require-hashes','numpy==2.2.6','--hash=sha256:e8213002e427c69c45a52bbd94163084025f533a55a59d6f9c5b820774ef3303','onnxruntime-webgpu==1.27.0','--hash=sha256:c2de23fb6bb775f86d2eef57e3cac6f885d16289a84e6232d2e78803f84f38c5','flatbuffers==26.12.11','--hash=sha256:d66fbef33012bcb895eed8254f91ced8c3d5ef4ed6019ae3fe96195edd53e6b3','packaging==26.4','--hash=sha256:81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2','protobuf==7.37.1','--hash=sha256:95e9203bdda228df098d4edee78602d00d31939189cddebd488e2c3990834cc8')) -Timeout 600
-        Invoke-LocalProcess $python (@('-m','pip','install')+$trustArgs+@('--only-binary=:all:','--disable-pip-version-check','--index-url','https://pypi.org/simple','--require-hashes','--no-deps','onnxruntime-genai==0.14.1','--hash=sha256:79595bb8336c5b3bb7e753d4cd6c7f2682d74cb5d30975fb59cd448551d5a853')) -Timeout 300
+        Invoke-LocalProcess $python (@('-I','-m','pip','install')+$trustArgs+@('--only-binary=:all:','--disable-pip-version-check','--index-url','https://pypi.org/simple','--require-hashes','--requirement',"$PSScriptRoot/aion-webgpu-requirements.txt")) -Timeout 600
+        Invoke-LocalProcess $python (@('-I','-m','pip','install')+$trustArgs+@('--only-binary=:all:','--disable-pip-version-check','--index-url','https://pypi.org/simple','--require-hashes','--no-deps','--requirement',"$PSScriptRoot/aion-genai-requirements.txt")) -Timeout 300
     }
     $catalog = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'Aion-WebGPU.json') -Raw | ConvertFrom-Json
     foreach ($asset in $catalog.files) {
@@ -1779,7 +1941,7 @@ function Install-Media {
     $check = 'import importlib.metadata as m,sys;sys.exit(any(m.version(k)!=v for k,v in [("windowsml","2.9.42a0"),("onnxruntime-windowsml","1.30.1.202610302006"),("numpy","2.4.6"),("pillow","13.0.0"),("onnx","1.23.2")]))'
     & $exe -I -c $check 2>$null
     if ($LASTEXITCODE) {
-        Invoke-LocalProcess $exe @('-I','-m','pip','install','--disable-pip-version-check','--only-binary=:all:','--index-url','https://pypi.org/simple','--require-hashes','windowsml[with-ort]==2.9.42a0','--hash=sha256:8b3b072ed81a9b0d5ba2e462dc8f8ed8dfb41b9a656c6fdcfc085b17218a44cf','onnxruntime-windowsml==1.30.1.202610302006','--hash=sha256:92cccceb3de202691e5cd262e5bf9ae5ff3f64e7796114246152812d6cab0e6e','numpy==2.4.6','--hash=sha256:1e254a00cdf42b1e4d5b3d68d33af63268d41340d8885df2ab6470f2e1500147','pillow==13.0.0','--hash=sha256:d7710eb676e9bb68965cb045be0d333b4c0d7f9dfbaa7fbf121385b1588683d3','onnx==1.23.2','--hash=sha256:a40265d62b7a614041593e11370d316880f9628eb5a0d49d9028c9c0e7f1cc08','ml_dtypes==0.7.0','--hash=sha256:15fa56d3b2b31fce16c13935ff8693f95c42620fe0f81e93d1f2cdee19425540','typing_extensions==4.16.0','--hash=sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8','flatbuffers==26.12.11','--hash=sha256:d66fbef33012bcb895eed8254f91ced8c3d5ef4ed6019ae3fe96195edd53e6b3','packaging==26.4','--hash=sha256:81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2','protobuf==7.37.1','--hash=sha256:95e9203bdda228df098d4edee78602d00d31939189cddebd488e2c3990834cc8') -Timeout 900
+        Invoke-LocalProcess $exe @('-I','-m','pip','install','--disable-pip-version-check','--only-binary=:all:','--index-url','https://pypi.org/simple','--require-hashes','--requirement',"$PSScriptRoot/media-requirements.txt") -Timeout 900
     }
     if (!(Find-MediaDecoder)) { Install-WingetPackage 'Gyan.FFmpeg.Shared' }
     if (!(Find-MediaDecoder)) { throw 'FFmpeg was not found after setup.' }
@@ -1939,6 +2101,8 @@ def main(root, action, *args):
     os.environ["LOCAL_AI_MODELS"] = str(root)
     if action == "verify":
         return prepare(root)
+    if os.getenv("APP_CONTROL_GPU_POLICY", "standalone") != "standalone" or os.getenv("PHI_V1_MODEL_PORT", "").lstrip("0") == "8091":
+        raise RuntimeError("Managed GPU: media inference needs a reservation")
     src, dst, *options = args
     if action == "speech":
         lang, ffmpeg = options
@@ -2652,7 +2816,18 @@ function Show-Availability($State,[string]$Kind='SETUP') {
         Write-Host 'Phi Silica: no equivalent system runtime was verified. For local text, use a working Phi-3 or Aion row above.' -ForegroundColor Yellow
     }
     Write-Host 'NO means unavailable in this run. A failed download or missing runtime does not prove incompatible hardware.'
-    if (@(Get-AvailabilityRows $State | Where-Object Usable -eq 'NO').Count -or @($State.Values | Where-Object { $_ -like 'Failed*' }).Count) { $script:exitCode=1 }
+    $failures = @($State.Keys | Where-Object {
+        $key = $_
+        if ($State[$key] -like 'Failed*') {
+            $prefix = if ($key -like 'Phi-4 Mini / *') {'Phi-4 Mini / '} else {''}
+            $recovered = ($key -eq ($prefix+'WinML DirectML') -and $State[($prefix+'WinML CPU')] -eq 'Passed') -or
+                ($key -in @('WinML DirectML','WinML CPU') -and $State['Ollama'] -eq 'Passed') -or
+                ($key -eq 'Aion Preview' -and $State['Aion WebGPU'] -eq 'Passed')
+            if ($recovered) {Write-Warning "$key failed. An alternative backend answered."}
+            !$recovered
+        }
+    })
+    if (@(Get-AvailabilityRows $State | Where-Object Usable -eq 'NO').Count -or $failures.Count) { $script:exitCode=1 }
 }
 function Invoke-WindowsNativeProbe([switch]$Prepare) {
     if (!(Test-Registered)) { throw 'The Windows AI test bridge is missing. Run Setup for Phi Silica first.' }
@@ -2687,6 +2862,7 @@ function Test-LocalAI {
     Test-PhiMini
     if (Test-Path -LiteralPath "$cache/phi4-mini-winml/model/model.onnx.data") {Test-PhiMini -Phi4}
     Invoke-JobStep 'Aion Preview' {
+        Assert-DirectGpu
         $exe=Join-Path $cache 'native-client/AionSmoke.exe'
         if (!(Test-Path -LiteralPath $exe)) { throw 'Preview client not installed. Check the Aion preview terms in Setup.' }
         $reply=Join-Path $workspace ([guid]::NewGuid().ToString('N')+'.json')
@@ -2700,6 +2876,7 @@ function Test-LocalAI {
     }
     if ($summary['Aion Preview'] -ne 'Passed') {
         Invoke-JobStep 'Aion WebGPU' {
+            Assert-DirectGpu
             $web=Join-Path $cache 'aion-webgpu'
             $python=Join-Path $web 'venv/Scripts/python.exe'
             if (!(Test-Path -LiteralPath $python)) {throw 'WebGPU runner is missing. Choose Aion in setup.'}
@@ -2736,7 +2913,7 @@ function New-TextTestJob([string]$Engine,[string]$Question) {
         [pscustomobject]@{Engine=$script:answerEngine;Text=$response}
     }.ToString()) | Out-Null
     $defs=@{}
-    foreach ($f in 'Use-Native','Test-Registered','Invoke-LocalProcess','Test-Ollama','Invoke-Text','Invoke-PhiWinML','Start-PhiText','Start-AionText') {
+    foreach ($f in 'Assert-DirectGpu','Get-PhiGpuEvidence','Initialize-PhiAdapter','Use-Native','Test-Registered','Invoke-LocalProcess','Test-Ollama','Invoke-Text','Invoke-PhiWinML','Start-PhiText','Start-AionText') {
         $defs[$f]=(Get-Command $f -CommandType Function).Definition
     }
     $settings=@{appName=$appName;server=$server;model=$model;cache=$cache;workspace=$workspace}
@@ -2879,10 +3056,10 @@ function Confirm-AionSetup {
         return $true
     }
     if ($Yes) { Write-Host 'Unattended preview requires -AcceptAionLicense. Using WebGPU instead.'; return $false }
-    Write-Host 'Y or Enter = accept the Microsoft Aion preview license and start setup.'
+    Write-Host 'Y = accept the Microsoft Aion preview license and start setup.'
     Write-Host 'S = skip the preview and use WebGPU for Aion. N = cancel the whole setup.'
-    $choice=Read-Host 'Confirm setup and accept the preview license? [Y/s/n]'
-    if ($choice -in @('','y','yes','ja','j')) { return $true }
+    $choice=Read-Host 'Confirm setup and accept the preview license? [y/s/N]'
+    if ($choice -in @('y','yes','ja','j')) { return $true }
     if ($choice -in @('s','skip')) { return $false }
     throw 'Setup cancelled before installation.'
 }
@@ -2968,16 +3145,38 @@ function Start-Setup {
 
 function Restore-WindowsAIState {
     $backupPath=Join-Path $root 'backups'
-    $snapshot=Get-ChildItem -LiteralPath $backupPath -Filter 'windows-ai-*.json' -ErrorAction SilentlyContinue |
-        Sort-Object LastWriteTime -Descending | Select-Object -First 1
-    if (!$snapshot) { throw 'No Windows AI settings snapshot found. Snapshots are written before repair.' }
+    $snapshots=@(Get-ChildItem -LiteralPath $backupPath -File -Filter 'windows-ai-*.json' -ErrorAction SilentlyContinue |
+        Where-Object { !($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } | Sort-Object LastWriteTime -Descending)
+    if ($SnapshotName) { $snapshot=$snapshots | Where-Object Name -CEQ $SnapshotName | Select-Object -First 1 }
+    else { $snapshot=$snapshots | Select-Object -First 1 }
+    if (!$snapshot) { throw 'No matching Windows AI settings snapshot found.' }
     $state=Get-Content -LiteralPath $snapshot.FullName -Raw | ConvertFrom-Json
-    Write-Host "Newest snapshot: $($snapshot.Name) ($($snapshot.LastWriteTime))"
-    Write-Host 'This restores service start types, the AI settings page filter and text/image consent values recorded in the snapshot. Recall is not touched.'
+    $now=Get-AIInventory
+    Write-Host "Backup: $($snapshot.Name) / $RestoreGroup"
+    foreach ($name in $state.Services.PSObject.Properties.Name) {
+        if ($name -notin $now.Services.Keys) {throw 'Unknown service in snapshot'}
+        if ($RestoreGroup -in 'All','Services' -and $now.Services[$name] -ne $state.Services.$name) {
+            Write-Host "$name · $($now.Services[$name]) -> $($state.Services.$name) · Administrator"
+        }
+    }
+    if ($RestoreGroup -in 'All','Filters') {
+        foreach ($key in 'HKLM','HKCU') {Write-Host "$key · $($now.Filters[$key]) -> $($state.Filters.$key)"}
+    }
+    if ($RestoreGroup -in 'All','Privacy') {
+        $known=@(Get-TextImagePrivacy)
+        foreach ($row in @($state.Privacy)) {
+            $entry=$known | Where-Object {$_.Path -ceq $row.Path -and $_.Name -ceq $row.Name -and $_.Scope -ceq $row.Scope}
+            if (!$entry) {throw 'Unknown privacy setting in snapshot'}
+            Write-Host "$($row.Scope) $($row.Category) · $($entry.Value) -> $($row.Value)"
+        }
+    }
+    if ($PreviewOnly) {return}
     if (!$Yes -and (Read-Host 'Type RESTORE to apply the snapshot') -cne 'RESTORE') { $script:exitCode=1; Write-Warning 'Restore declined.'; return }
     $admin=([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
     $skipped=@()
+    Save-WindowsAIState $now
     foreach ($name in $state.Services.PSObject.Properties.Name) {
+        if ($RestoreGroup -notin 'All','Services') {continue}
         $recorded=[string]$state.Services.$name
         $startType=if ($recorded -eq 'Disabled') {'Disabled'} elseif ($recorded -match '/ (Automatic|Manual|Disabled)$') {$Matches[1]} else {$null}
         if (!$startType -or $recorded -eq 'Missing') { continue }
@@ -2991,6 +3190,7 @@ function Restore-WindowsAIState {
     }
     foreach ($scope in 'HKLM','HKCU') {
         $path=$scope+':\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer'
+        if ($RestoreGroup -notin 'All','Filters') {continue}
         $recorded=$state.Filters.$scope
         if ($scope -eq 'HKLM' -and !$admin) { if ($recorded) { $skipped+='HKLM settings page filter (needs administrator)' }; continue }
         try {
@@ -3002,6 +3202,7 @@ function Restore-WindowsAIState {
         } catch { $skipped+="settings page filter $scope : $($_.Exception.Message)" }
     }
     foreach ($row in @($state.Privacy)) {
+        if ($RestoreGroup -notin 'All','Privacy') {continue}
         if ($row.Scope -eq 'HKLM' -and !$admin) { $skipped+="consent $($row.Category) HKLM (needs administrator)"; continue }
         try {
             if ($row.Present) {
@@ -3014,6 +3215,13 @@ function Restore-WindowsAIState {
     }
     if ($skipped.Count) { $script:exitCode=1; Write-Warning "Not restored: $($skipped -join '; ')" }
     else { Write-Host 'Snapshot restored.' -ForegroundColor Green }
+    $after=Get-AIInventory
+    Write-Host "Verification · AI settings: $($after.SettingsVisible)"
+    if ($RestoreGroup -in 'All','Services') {
+        foreach ($name in $state.Services.PSObject.Properties.Name) {
+            Write-Host "$name · $($now.Services[$name]) -> $($after.Services[$name])"
+        }
+    }
 }
 
 function Start-Assistant {
@@ -3043,6 +3251,13 @@ function Start-Assistant {
         Setup { Start-Setup }
         Full { $script:Models=@('PhiSilica','Phi3','Aion','Media');Start-Setup }
         Open { if ($Backend -in 'Aion','Phi3','Phi4','Ollama') { Open-TestWindow } else { Open-Native } }
+        Text {
+            if (!$Prompt) { throw 'A prompt is required.' }
+            if ($Operation -eq 'structured' -and !$Schema) { throw 'JSON schema required.' }
+            if ($Operation -eq 'context' -and !$FollowUp) { throw 'Follow-up required.' }
+            Use-Native $Operation $Prompt $Schema $FollowUp
+            return
+        }
         Ask {
             if (!$Prompt) { $Prompt=Read-Host 'Question' }
             if ($Backend -eq 'Windows') { Use-Native 'generate' $Prompt;return }
@@ -3297,9 +3512,19 @@ function Start-Menu {
         Write-Host '  6   Speech and images           7   Windows Update'
         Write-Host '  8   Preview channels            9   Windows OCR'
         Write-Host '  R   Restore Microsoft Copilot and Microsoft 365 Copilot from Store'
+        Write-Host '  T   Native text tools'
         Write-Host '  S   Windows AI settings         Q   Quit'
         $pick=Read-Host 'Choose'
         if ($pick -eq 'q') { return }
+        if ($pick -eq 't') {
+            $op=Read-Host 'generate, summarize, rewrite, table, embed, prompt-length, structured, context, stream or Enter to return'
+            if ($op -cnotin 'generate','summarize','rewrite','table','embed','prompt-length','structured','context','stream') { continue }
+            $text=Read-Host 'Text'
+            $jsonSchema=if ($op -eq 'structured') { Read-Host 'JSON schema' }
+            $nextPrompt=if ($op -eq 'context') { Read-Host 'Follow-up' }
+            try { Use-Native $op $text $jsonSchema $nextPrompt } catch { Write-Warning $_.Exception.Message }
+            continue
+        }
         if ($pick -eq 'r') {
             try { $Action='RestoreApps'; Start-Assistant } catch {Write-Warning $_.Exception.Message}
             continue

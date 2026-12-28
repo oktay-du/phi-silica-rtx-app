@@ -1,0 +1,4 @@
+/quality-reports/
+__pycache__/
+*.pyc
+.ruff_cache/

@@ -1,21 +1,62 @@
-<div align="center">
+# Phi Silica RTX
 
-# Windows AI setup and repair
+**See which Windows AI tools work.** Check local AI capabilities, test each model separately and use text, OCR and media tools from one Windows desktop app.
 
-**Check Windows for missing AI components, restore what is available, and test Phi Silica, Phi-3 Mini, Phi-4 Mini and Aion independently — from one PowerShell file.**
+[Download for Windows x64 · v1.2.12](https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.12/phi-1.2.12-Matrix-Updater-1.4.3-win-x64.exe) · [Project website](https://oktay-du.github.io/phi-silica-rtx-app/) · [Release notes](https://github.com/oktay-du/phi-silica-rtx-app/releases/tag/v1.2.12) · [SHA-256](https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.12/SHA256SUMS.txt)
 
-[![Latest release](https://img.shields.io/github/v/release/oktay-du/phi-silica-rtx-app)](https://github.com/oktay-du/phi-silica-rtx-app/releases)
-[![Security and release checks](https://github.com/oktay-du/phi-silica-rtx-app/actions/workflows/security.yml/badge.svg)](https://github.com/oktay-du/phi-silica-rtx-app/actions/workflows/security.yml)
-[![Platform: Windows 11 x64](https://img.shields.io/badge/platform-Windows%2011%20x64-blue)](#installation-details)
-[![License: PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-lightgrey)](LICENSE)
+![Phi Silica RTX desktop tour showing windows ai overview, text tools, media tools, settings](docs/images/phi-tour.gif)
 
-[**Download Start.ps1**](https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.6/Start.ps1) · [Quick start](#quick-start) · [What each result means](#what-each-result-means) · [PowerShell examples](#powershell-examples) · [Security](SECURITY.md)
+[Still screenshots](#desktop-gallery) · [Feature inventory](FEATURES.md) · [CLI and MCP](APP_CONTROL.md) · [License](LICENSE)
 
-</div>
+## Install or update
 
-![Windows AI setup in PowerShell, from detection to the final per-model summary](images/windows-setup.gif)
+1. Download the **Windows x64 updater** above. It supports a new installation and an update. Python is included for setup.
+2. Close the running app, review the destination and choose whether to create desktop and Start menu shortcuts. The standalone installer uses German prompts.
+3. Open **Phi Silica RTX.exe**. Under **Settings → General → Language**, choose English, Deutsch, Türkçe or العربية. Arabic uses a right-to-left layout. The language is saved locally.
 
-*Illustrated setup using simulated device states. [View the menu](images/menu.png) · [See the example results](images/result.png)*
+Use **Settings → Update** to check for a newer release online. The Matrix effect, reduced motion, contrast and text size are configurable. Technical logs and system dialogs can use their original language.
+
+Use Windows 11 x64. The app bundles its automation runtime. Optional model downloads, Microsoft services, media components and package management can require internet access.
+
+## What's new in 1.2.12
+
+- **Check before setup.** Inspect the Windows build, packages and runtime availability. Review the proposed changes before installing or repairing components.
+- **Verify each model.** Test Phi Silica through the Windows API, Phi-3 Mini and Phi-4 Mini through Windows ML, and Aion through its preview runtime. Availability varies by hardware and Windows build.
+- **Work with text.** Use chat, summaries, rewrites, structured output and embeddings when supported. A successful generation test is distinct from a package being installed.
+- **Read and edit media.** Recognize text, transcribe audio, remove backgrounds, enlarge images or erase a masked area. Choose the tool, review input and output paths and install optional dependencies as needed.
+- **Diagnose a failure.** Check the affected backend and review its output before a repair. A failed download alone does not establish hardware incompatibility.
+- **Control optional features.** Choose the models and apps to install. Preview licenses, downloads and elevated actions require review. The interface language is independent of the transcription language.
+
+## Desktop gallery
+
+Windows AI overview | Text tools
+--- | ---
+[![Windows AI overview](docs/images/phi-overview.png)](docs/images/phi-overview.png) | [![Text tools](docs/images/phi-text.png)](docs/images/phi-text.png)
+
+Media tools | Settings
+--- | ---
+[![Media tools](docs/images/phi-media.png)](docs/images/phi-media.png) | [![Settings](docs/images/phi-settings.png)](docs/images/phi-settings.png)
+
+## Automation
+
+```powershell
+& ".\Phi Silica RTX.exe" --cli commands
+& ".\Phi Silica RTX.exe" --cli schema text.run
+& ".\Phi Silica RTX.exe" --cli mcp
+```
+
+Start MCP from a client that supports stdio. Review each schema and required permissions before executing a tool.
+
+## PowerShell quick start
+
+[Download Start.ps1 · 1.2.12](https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.12/Start.ps1) for the script entry point. Check the digest before launching. The desktop installer above is the simplest way to get the complete app.
+
+For builds from this checkout, the SHA-256 of [Start.ps1](Start.ps1) is `9709D752B89A5EE1C244E943C634E0303553D0A92B3D0A462B89765CADA93926`.
+
+```powershell
+Get-FileHash .\Start.ps1 -Algorithm SHA256
+.\Start.ps1
+```
 
 ## Why this tool
 
@@ -28,64 +69,6 @@ Windows AI availability is hard to read from Settings alone: a package can be in
 | **Pinned, verified downloads** | Model weights are revision-pinned and hash-verified file by file. Winget installs try a pinned version first, Python packages install with `--require-hashes`, NuGet restores run in locked mode, and the release asset itself is hash-pinned in this README and attested by CI. |
 | **Repair with a way back** | Before machine repair, the affected service, page-filter and privacy values are saved to a local snapshot. `-Action RestoreSnapshot` restores them. Recall settings are never changed. |
 | **One file, no chat app needed** | The guided setup, diagnostics, model tests and the optional test window all start from the single `Start.ps1`. Foundry Local CLI and the Foundry JS SDK stay independently optional. |
-
-## What's new in 1.2.6
-
-- Component selection and consent now happen before any prerequisite is installed, and confirmation prompts default to No.
-- Failed `Setup`, `Verify` and `Prereqs` runs exit non-zero, so unattended runs can rely on the exit code.
-- Dependencies are pinned end to end: winget versions with an explicit fallback warning, pip `--require-hashes`, NuGet lock files with locked restore, and the Foundry native installer restricted to nuget.org with Microsoft signature checks.
-- The Ollama `phi3:mini` digest is verified after pull; a mismatch is not used.
-- New `-Action RestoreSnapshot` restores service start types, the AI settings page filter and consent values from the newest repair snapshot, without touching Recall.
-- Read-only `Check` no longer takes the workspace lock, `Plan` and `Check` report honestly off Windows, and PhiMini answers are cut at hallucinated follow-up turns.
-- The current `Microsoft.WindowsAppRuntime.2` winget ID replaces the deprecated `.2.0` package.
-
-Full notes: [release v1.2.6](https://github.com/oktay-du/phi-silica-rtx-app/releases/tag/v1.2.6).
-
-## Contents
-
-- [Quick start](#quick-start)
-- [What Windows setup checks](#what-windows-setup-checks)
-- [What each result means](#what-each-result-means)
-- [Windows Update and hardware](#windows-update-and-hardware)
-- [Test individual models](#test-individual-models)
-- [Installation details](#installation-details)
-- [Store troubleshooting](#store-troubleshooting)
-- [PowerShell examples](#powershell-examples)
-- [License](#license)
-
-## Quick start
-
-### 1. Download Start.ps1
-
-[**Download Start.ps1**](https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.6/Start.ps1) · [Read the script](Start.ps1) · [License](LICENSE)
-
-To keep a local copy, download the file once. Open PowerShell in the download folder and run:
-
-```powershell
-.\Start.ps1
-```
-
-### 2. Verify and start the pinned release
-
-Open PowerShell on Windows x64, paste this line and press **Enter**. It downloads [Start.ps1](Start.ps1) to a temporary file, verifies its SHA-256 hash and launches the menu. Start as a regular user.
-
-```powershell
-$app = Join-Path $env:TEMP "$([guid]::NewGuid()).ps1"; iwr -UseBasicParsing 'https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.6/Start.ps1' -OutFile $app -ErrorAction Stop; if ((Get-FileHash $app).Hash -eq '221243B70E5740961A7FCA76422B168C1668482F19082D6EC8E105DA4BFD6537') { & $app } else { throw 'Download verification failed' }
-```
-
-### Verify the download yourself
-
-The pinned release is `v1.2.6`. Its `Start.ps1` SHA-256 is:
-
-```text
-221243B70E5740961A7FCA76422B168C1668482F19082D6EC8E105DA4BFD6537
-```
-
-With the [GitHub CLI](https://cli.github.com/) you can also verify the build attestation that CI created for the tagged release:
-
-```powershell
-gh attestation verify .\Start.ps1 -R oktay-du/phi-silica-rtx-app
-```
 
 ### First launch
 
@@ -109,7 +92,7 @@ The [Microsoft Aion Hugging Face model](https://huggingface.co/microsoft/Aion-1.
 
 
 
-**Before confirming setup**, review the [Microsoft Aion preview license](https://github.com/microsoft/Aion-Instruct-Preview-Sample/blob/main/docs/Aion-Instruct-Preview-Pre-Release-EULA.docx). The preview is limited to Windows application development and testing. When Aion is selected, **Enter** or **Y** confirms setup **and accepts the preview terms**. **S** skips the preview and uses the WebGPU alternative. **N** cancels before model installation. With unattended setup, `-Yes` alone skips the preview. Add `-AcceptAionLicense` only after reviewing and accepting the terms.
+**Before confirming setup**, review the [Microsoft Aion preview license](https://github.com/microsoft/Aion-Instruct-Preview-Sample/blob/main/docs/Aion-Instruct-Preview-Pre-Release-EULA.docx). The preview is limited to Windows application development and testing. When Aion is selected, **Y** confirms setup **and accepts the preview terms**. **S** skips the preview and uses the WebGPU alternative. **N** or **Enter** cancels before model installation. With unattended setup, `-Yes` alone skips the preview. Add `-AcceptAionLicense` only after reviewing and accepting the terms.
 
 ### Shared Windows ML providers
 
@@ -162,15 +145,9 @@ Start with stable Windows Update, reboot when prompted and retry setup. If servi
 
 For GPU-based Phi Silica, check [Microsoft's current requirements](https://learn.microsoft.com/en-us/windows/ai/apis/phi-silica) before changing channels. Microsoft lists Developer Mode, a supported vendor driver and a compatible Experimental build for the preview. **7** opens upgrade guidance. **8** offers Insider settings and a link to review an optional third-party channel tool. Enrollment is a separate choice. No device ID or signed model catalog is changed.
 
-## Test individual models
+## Test individual models with the script
 
 Choose **4** to repeat the checks. Phi-3 tries Windows ML before any fallback. Aion tests the registered preview before trying the browser runtime. When Phi Silica fails, the report leaves its native status visible and points to any other working model for local text. A different model cannot unlock the built-in Windows API.
-
-![Switch between Phi Silica, Phi-3 Mini and Aion in the test window](images/model-test.gif)
-
-*Real window rendered with simulated replies. [View the test window](images/test-window.png)*
-
-Choose **5** and select a runtime. Enter a short prompt and click **Run test**. Each selection starts with that backend; Phi-3 can fall back to Ollama and Aion to WebGPU, and the answering engine is shown with the result. Use **4** for a fresh report on all three. The test window uses already installed runtimes.
 
 ## Installation details
 
@@ -224,3 +201,23 @@ Use **Setup** again to retry an individual component. Check the first failure in
 
 [PolyForm Noncommercial 1.0.0](LICENSE) applies to the project's original code. Review the terms for commercial use. Windows, models, packages and external tools are distributed by their respective providers under separate terms. The download includes application source and verification metadata. No Windows binaries or model weights are included.
 
+
+## Native text and automation (source checkout)
+
+The updated menu offers **T** for native text tools. Use `-Action Text -Operation summarize -Prompt "Synthetic example"` with the installed Windows bridge. Other operations are generate, rewrite, structured (requires -Schema), table, embed, context (requires -FollowUp), prompt-length and stream. The stream operation returns the completed text, without intermediate terminal events. Ask will not install an absent Aion WebGPU backend.
+
+The optional Python 3.10+ adapter in this repository uses PowerShell 7. Run `python agent.py commands`, `python agent.py schema text.run`, `python agent.py mcp-config`, `python agent.py json` or `python agent.py mcp`. MCP uses newline-delimited stdio and the methods initialize, tools/list and tools/call. For JSON-RPC use commands.list, commands.schema and command.execute. The control-session navigation stack is independent of native Windows dialogs.
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"phi_system__plan","arguments":{}}}
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"phi_text__run","arguments":{"operation":"table","prompt":"A 1, B 2","confirm":true}}}
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"phi_models__chat","arguments":{"port":8080,"model":"autotune","prompt":"Test","confirm":true}}}
+```
+
+Enable specific actions for JSON-RPC and MCP using the comma-separated host variable PHI_ALLOW, for example `text.run,models.chat`. They also require confirm=true. Set PHI_MEDIA_HOME for local OCR and media operations. File requests must remain under that directory. The local chat adapter uses /v1/chat/completions on literal loopback without redirects. Choose only trusted local services. A local gateway can itself forward requests. No setup or repair commands are exposed to MCP.
+
+## Common app control v1
+
+Use `capabilities` to discover portable commands and `schema` for their arguments.
+Use `mcp-config --namespaced` when combining several servers in one client.
+[CLI and MCP reference, local model configuration and error codes](APP_CONTROL.md).
