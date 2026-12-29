@@ -4,7 +4,9 @@
 
 **Repair Windows AI services.** Bring back missing AI apps and components after a cleanup or uninstall. Restore supported services, reinstall available packages and test the models on your PC.
 
-[Download for Windows x64 · v1.2.12](https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.12/phi-silica-rtx-app-1.2.12-x64.exe) · [Project website](https://oktay-du.github.io/phi-silica-rtx-app/) · [Suite directory](https://oktay-du.github.io/DNA-Workbench-Suite/phi-silica-rtx-app/) · [Release notes](https://github.com/oktay-du/phi-silica-rtx-app/releases/tag/v1.2.12) · [SHA-256](https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.12/SHA256SUMS.txt)
+[Download for Windows x64 · v1.2.16](https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.16/phi-silica-rtx-app-1.2.16-x64.exe) · [Project website](https://oktay-du.github.io/phi-silica-rtx-app/) · [Suite directory](https://oktay-du.github.io/DNA-Workbench-Suite/phi-silica-rtx-app/) · [Release notes](https://github.com/oktay-du/phi-silica-rtx-app/releases/tag/v1.2.16) · [SHA-256](https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.16/SHA256SUMS.txt)
+
+**Windows 1.2.16.** Check Windows AI readiness and run local model diagnostics. Model access depends on your Windows version, hardware, policies and selected runtime. A successful installation does not establish model availability. The installer is unsigned. Verify its SHA-256 before running it. The public source snapshot and the packaged Windows build are versioned separately.
 
 ![Phi Silica RTX desktop tour showing windows ai overview, text tools, media tools, settings](docs/images/phi-tour.gif)
 
@@ -64,7 +66,7 @@ Start MCP from a client that supports stdio. Review each schema and required per
 
 ## PowerShell quick start
 
-[Download Start.ps1 · 1.2.12](https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.12/Start.ps1) for the script entry point. Check the digest before launching. The desktop installer above is the simplest way to get the complete app.
+[Earlier standalone script · Start.ps1 · 1.2.12](https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.12/Start.ps1) for the script entry point. Check the digest before launching. The desktop installer above is the simplest way to get the complete app.
 
 For builds from this checkout, the SHA-256 of [Start.ps1](Start.ps1) is `9709D752B89A5EE1C244E943C634E0303553D0A92B3D0A462B89765CADA93926`.
 
