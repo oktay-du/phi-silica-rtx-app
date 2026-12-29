@@ -1,12 +1,24 @@
 # Phi Silica RTX
 
+[![Phi Silica RTX · Check what Windows AI can run.](docs/images/phi-cover.png)](https://oktay-du.github.io/phi-silica-rtx-app/)
+
 **Repair Windows AI services.** Bring back missing AI apps and components after a cleanup or uninstall. Restore supported services, reinstall available packages and test the models on your PC.
 
-[Download for Windows x64 · v1.2.12](https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.12/phi-silica-rtx-app-1.2.12-x64.exe) · [Project website](https://oktay-du.github.io/DNA-Workbench-Suite/phi-silica-rtx-app/) · [Release notes](https://github.com/oktay-du/phi-silica-rtx-app/releases/tag/v1.2.12) · [SHA-256](https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.12/SHA256SUMS.txt)
+[Download for Windows x64 · v1.2.12](https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.12/phi-silica-rtx-app-1.2.12-x64.exe) · [Project website](https://oktay-du.github.io/phi-silica-rtx-app/) · [Suite directory](https://oktay-du.github.io/DNA-Workbench-Suite/phi-silica-rtx-app/) · [Release notes](https://github.com/oktay-du/phi-silica-rtx-app/releases/tag/v1.2.12) · [SHA-256](https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.12/SHA256SUMS.txt)
 
 ![Phi Silica RTX desktop tour showing windows ai overview, text tools, media tools, settings](docs/images/phi-tour.gif)
 
 [Get started](#get-started) · [Desktop gallery](#desktop-gallery) · [Feature inventory](FEATURES.md) · [CLI and MCP](APP_CONTROL.md) · [License](LICENSE)
+
+## Check availability
+
+Inspect Windows AI components, review available setup actions and test a local model before using it in an app.
+
+The screenshots preview version 1.2.13. The Windows download is the published version shown on the button. A local fallback can answer even when the native Windows API is unavailable.
+
+![Phi Silica RTX · windows ai overview, models and apps, text tools](docs/images/phi-walkthrough.gif)
+
+[Windows AI overview](docs/images/phi-view-1.png) · [Models and apps](docs/images/phi-view-2.png) · [Text tools](docs/images/phi-view-3.png)
 
 ## Get started
 
