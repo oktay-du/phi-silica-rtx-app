@@ -1,8 +1,8 @@
 # Phi Silica RTX
 
-[![Phi Silica RTX · Check what Windows AI can run.](docs/images/phi-cover.png)](https://oktay-du.github.io/phi-silica-rtx-app/)
+[![Phi Silica RTX · Repair Windows AI. Test Phi Silica](docs/images/phi-cover.png)](https://oktay-du.github.io/phi-silica-rtx-app/)
 
-**Repair Windows AI services.** Bring back missing AI apps and components after a cleanup or uninstall. Restore supported services, reinstall available packages and test the models on your PC.
+**Repair Windows AI. Test Phi Silica.** Restore supported Windows AI services and missing packages after a cleanup. Test Phi Silica on this PC and check which other local models run.
 
 [Download for Windows x64 · v1.2.16](https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.16/phi-silica-rtx-app-1.2.16-x64.exe) · [Project website](https://oktay-du.github.io/phi-silica-rtx-app/) · [Suite directory](https://oktay-du.github.io/DNA-Workbench-Suite/phi-silica-rtx-app/) · [Release notes](https://github.com/oktay-du/phi-silica-rtx-app/releases/tag/v1.2.16) · [SHA-256](https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.16/SHA256SUMS.txt)
 
