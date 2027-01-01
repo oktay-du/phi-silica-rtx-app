@@ -1,5 +1,7 @@
 # Phi Silica RTX
 
+[![Latest release](https://img.shields.io/github/v/release/oktay-du/phi-silica-rtx-app)](https://github.com/oktay-du/phi-silica-rtx-app/releases/latest) [![Downloads](https://img.shields.io/github/downloads/oktay-du/phi-silica-rtx-app/total)](https://github.com/oktay-du/phi-silica-rtx-app/releases) [![Quality](https://github.com/oktay-du/phi-silica-rtx-app/actions/workflows/quality.yml/badge.svg?branch=main)](https://github.com/oktay-du/phi-silica-rtx-app/actions/workflows/quality.yml) [![Security](https://github.com/oktay-du/phi-silica-rtx-app/actions/workflows/security.yml/badge.svg?branch=main)](https://github.com/oktay-du/phi-silica-rtx-app/actions/workflows/security.yml)
+
 [![Phi Silica RTX · Repair Windows AI. Test Phi Silica](docs/images/phi-cover.png)](https://oktay-du.github.io/phi-silica-rtx-app/)
 
 **Repair Windows AI. Test Phi Silica.** Restore supported Windows AI services and missing packages after a cleanup. Test Phi Silica on this PC and check which other local models run.
@@ -10,7 +12,7 @@
 
 ![Phi Silica RTX desktop tour showing windows ai overview, text tools, media tools, settings](docs/images/phi-tour.gif)
 
-[Get started](#get-started) · [Desktop gallery](#desktop-gallery) · [Feature inventory](FEATURES.md) · [CLI and MCP](APP_CONTROL.md) · [License](LICENSE)
+[Get started](#get-started) · [Desktop gallery](#desktop-gallery) · [Feature inventory](docs/reference/FEATURES.md) · [CLI and MCP](docs/reference/APP_CONTROL.md) · [License](LICENSE)
 
 ## Check availability
 
@@ -237,4 +239,4 @@ Enable specific actions for JSON-RPC and MCP using the comma-separated host vari
 
 Use `capabilities` to discover portable commands and `schema` for their arguments.
 Use `mcp-config --namespaced` when combining several servers in one client.
-[CLI and MCP reference, local model configuration and error codes](APP_CONTROL.md).
+[CLI and MCP reference, local model configuration and error codes](docs/reference/APP_CONTROL.md).
