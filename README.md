@@ -70,7 +70,7 @@ Start MCP from a client that supports stdio. Review each schema and required per
 
 Earlier standalone version · [Download Start.ps1 · 1.2.12](https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.12/Start.ps1) for the script entry point. Check the digest before launching. The desktop installer above is the simplest way to get the complete app.
 
-For builds from this checkout, the SHA-256 of [Start.ps1](Start.ps1) is `9709D752B89A5EE1C244E943C634E0303553D0A92B3D0A462B89765CADA93926`.
+For builds from this checkout, the SHA-256 of [Start.ps1](Start.ps1) is `F2E4C37A10C5CCA084C466F1E79C925A5F8BE1FC58924FA61AB0F224EB1A5ADD`.
 
 ```powershell
 Get-FileHash .\Start.ps1 -Algorithm SHA256
