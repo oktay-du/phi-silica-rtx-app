@@ -12,6 +12,59 @@ Find missing Windows AI components, check whether Phi Silica is available and te
 
 [![Phi Silica RTX · Windows](docs/images/phi-view-1.png)](https://oktay-du.github.io/phi-silica-rtx-app/#tour)
 
+## Features · Windows AI, local models and media tools
+
+<details>
+<summary>Find out what Windows AI can run</summary>
+
+Check the Windows services, installed apps and model readiness after a cleanup. Review the repair plan before restoring selected components. Some steps need administrator approval. Installation and a successful model test are separate checks.
+
+</details>
+
+<details>
+<summary>Compare Phi Silica with local alternatives</summary>
+
+Send the same question to the Windows backend and to an installed Phi-3 or Phi-4 model. Test CPU or DirectML where supported. Check which provider answered, especially when automatic selection is enabled.
+
+</details>
+
+<details>
+<summary>Turn notes into a summary or a table</summary>
+
+With a compatible Windows language model, shorten a long note, rewrite a paragraph or extract a table. Test structured JSON output and streaming separately to see what your Windows build supports.
+
+</details>
+
+<details>
+<summary>Read a screenshot or transcribe a video</summary>
+
+Use text recognition to copy words from an image. With the speech model and FFmpeg installed, choose the spoken language and save the transcript of an audio or video file as a new text file.
+
+</details>
+
+<details>
+<summary>Edit images and process a batch</summary>
+
+Use the optional media models to remove a background, double the image dimensions or erase an object with a mask. Save each result as a new PNG. For batches, the CLI and MCP accept pairs of input and output files inside the configured media folder.
+
+</details>
+
+<details>
+<summary>Use the command line, connect an AI assistant or manage a second PC</summary>
+
+Run the first line in PowerShell from the Windows installation folder to list commands. The second line starts the local MCP server. In your AI client, enter the full executable path as the command and supply each argument separately.
+
+```powershell
+& ".\Phi Silica RTX.exe" --cli commands
+& ".\Phi Silica RTX.exe" --cli mcp
+```
+
+Ask your assistant to inspect the available actions with `capabilities`. The assistant uses the app’s local permissions.
+
+The suite aims to let one AI assistant manage several apps across your home network. With [SharedSetup](https://github.com/oktay-du/SharedSetup) Network enabled and the Windows PCs paired, use SharedApps to select the target PC explicitly and request a startup check for `phi`. Only supported management actions work remotely. App-specific MCP tools run locally and required approvals still apply.
+
+</details>
+
 ## Windows
 
 Run the EXE and review the destination and licenses in SharedSetup. The installer includes the desktop, CLI and MCP server. To update, back up your settings, close the app and run the new EXE. Clear **SharedSetup Network** if you do not want its optional per-user startup component.
