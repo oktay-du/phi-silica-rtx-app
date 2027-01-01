@@ -1,47 +1,34 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Phi Silica RTX · Repair Windows AI. Test Phi Silica</title><meta name="description" content="Restore supported Windows AI services and packages after a cleanup. Check Phi Silica availability and test local models individually on your PC."><meta property="og:image" content="https://oktay-du.github.io/phi-silica-rtx-app/images/phi-cover.png">
+<html lang="de"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Phi Silica RTX · Windows-KI prüfen und fehlende Komponenten finden</title>
+<meta name="description" content="Prüfe, welche KI-Funktionen dein Windows-PC unterstützt. Teste Phi Silica und lokale Alternativen einzeln und entscheide dann, welche Pakete du ergänzen möchtest.">
+<meta property="og:image" content="https://oktay-du.github.io/phi-silica-rtx-app/images/phi-view-1.png">
 <link rel="stylesheet" href="style.css">
-  <meta property="og:title" content="Phi Silica RTX · Repair Windows AI. Test Phi Silica">
 
-  <meta property="og:description" content="Restore supported Windows AI services and packages after a cleanup. Check Phi Silica availability and test local models individually on your PC.">
-</head>
-<body><nav aria-label="Primary"><a href="#top" class="brand"><svg viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="11" fill="#75f2cd"/><path d="M20 6v28M20 10C4 10 4 30 20 30S36 10 20 10" fill="none" stroke="#0c3028" stroke-width="3" stroke-linejoin="round"/></svg>Phi Silica RTX</a><a href="#features">Features</a><a href="#tour">Tour</a><a href="#setup">Setup</a><a href="https://github.com/oktay-du/phi-silica-rtx-app">GitHub ↗</a></nav>
-<main id="top"><header class="product-intro"><div><span class="eyebrow">WINDOWS x64 &nbsp; / &nbsp; v1.2.16</span><h1>Repair Windows AI. Test Phi Silica.</h1><p>Restore supported Windows AI services and missing packages after a cleanup. Test Phi Silica on this PC and check which other local models run.</p><a class="cta" href="https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.16/phi-silica-rtx-app-1.2.16-x64.exe">Windows x64 · v1.2.16 <span aria-hidden="true">↓</span></a><div class="line"><a href="https://github.com/oktay-du/phi-silica-rtx-app/releases/tag/v1.2.16">Release notes</a><a href="https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.16/SHA256SUMS.txt">Checksums</a></div></div><figure><a href="images/phi-overview.png"><img src="images/phi-overview.png" alt="Phi Silica RTX — Windows AI overview" ></a><figcaption>Windows AI overview · Open full size</figcaption></figure></header>
-    <section id="walkthrough" aria-labelledby="walk-title" lang="en">
-      <h2 id="walk-title">Check availability</h2>
-      <p>The screenshots preview version 1.2.13. The Windows download is the published version shown on the button. A local fallback can answer even when the native Windows API is unavailable.</p>
-      <div class="story">
-        <article>
-          <a href="images/phi-view-1.png"><img loading="lazy" src="images/phi-view-1.png" alt="Phi Silica RTX · Windows AI overview. Open full size." /></a>
-          <h3><span>01</span>Open diagnostics</h3>
-          <p>Check which Windows components and providers the computer can use. Save the error details before changing settings.</p>
-        </article>
-        <article>
-          <a href="images/phi-view-2.png"><img loading="lazy" src="images/phi-view-2.png" alt="Phi Silica RTX · Models and apps. Open full size." /></a>
-          <h3><span>02</span>Review the plan</h3>
-          <p>Select only the components you need and check their download and license requirements.</p>
-        </article>
-        <article>
-          <a href="images/phi-view-3.png"><img loading="lazy" src="images/phi-view-3.png" alt="Phi Silica RTX · Text tools. Open full size." /></a>
-          <h3><span>03</span>Verify an answer</h3>
-          <p>Try a short text task. Record the actual runtime used alongside the result so that a fallback is visible.</p>
-        </article>
-      </div>
-      <details>
-        <summary>Show the three-screen tour · English</summary>
-        <picture>
-          <source media="(prefers-reduced-motion: reduce)" srcset="images/phi-view-1.png" />
-          <img loading="lazy" src="images/phi-walkthrough.gif" alt="Phi Silica RTX tour. Windows AI overview, Models and apps, Text tools." />
-        </picture>
-      </details>
-    </section>
-<section id="features"><small>INSIDE v1.2.16</small><h2>Restore what’s missing and verify the repair</h2><div class="features"><article><b class="num">01</b><h3>Restore removed Windows AI components</h3><p>Review missing packages and disabled services, then confirm the repair. Setup saves a settings snapshot before machine changes. Windows controls which packages are available for your build, hardware and region.</p></article><article><b class="num">02</b><h3>Verify each model</h3><p>Test Phi Silica through the Windows API, Phi-3 Mini and Phi-4 Mini through Windows ML, and Aion through its preview runtime. Availability varies by hardware and Windows build.</p></article><article><b class="num">03</b><h3>Work with text</h3><p>Use chat, summaries, rewrites, structured output and embeddings when supported. A successful generation test is distinct from a package being installed.</p></article><article><b class="num">04</b><h3>Read and edit media</h3><p>Recognize text, transcribe audio, remove backgrounds, enlarge images or erase a masked area. Choose the tool, review input and output paths and install optional dependencies as needed.</p></article><article><b class="num">05</b><h3>Diagnose a failure</h3><p>Check the affected backend and review its output before a repair. A failed download alone does not establish hardware incompatibility.</p></article><article><b class="num">06</b><h3>Control optional features</h3><p>Choose the models and apps to install. Preview licenses, downloads and elevated actions require review. The interface language is independent of the transcription language.</p></article></div><a href="https://github.com/oktay-du/phi-silica-rtx-app/blob/main/docs/reference/FEATURES.md">Explore the complete feature index ↗</a></section>
-<section id="tour"><small>DESKTOP TOUR</small><h2>Explore the workspace</h2><div class="pair"><figure><a href="images/phi-text.png"><img src="images/phi-text.png" alt="Phi Silica RTX — Text tools" loading=lazy></a><figcaption>Text tools · Open full size</figcaption></figure><figure><a href="images/phi-media.png"><img src="images/phi-media.png" alt="Phi Silica RTX — Media tools" loading=lazy></a><figcaption>Media tools · Open full size</figcaption></figure></div>
-<details><summary>Play the silent tour · close to hide animation</summary><a href="images/phi-tour.gif"><img loading="lazy" src="images/phi-tour.gif" alt="Recorded tour of the overview, tools and settings"></a></details></section>
-<section id="setup"><div class="pair"><div><small>INSTALL OR UPDATE</small><h2>Set up your workspace</h2><p>Close the app and run the updater. Choose an existing installation or a new folder, then review the shortcut options. Setup includes Python and currently uses German prompts.</p>
-<p>Open <strong>Phi Silica RTX.exe</strong>. In Settings, choose English, Deutsch, Türkçe or <bdi lang="ar">العربية</bdi>. Adjust text size, contrast and motion. Use Update to check for releases online.</p>
-<a class="cta" href="https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.16/phi-silica-rtx-app-1.2.16-x64.exe">Windows x64 · v1.2.16 <span aria-hidden="true">↓</span></a><p>Unsigned Windows build · <a href="https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.16/SHA256SUMS.txt">Verify the file</a></p></div><figure><a href="images/phi-settings.png"><img src="images/phi-settings.png" alt="Phi Silica RTX — Settings" loading=lazy></a><figcaption>Settings · Open full size</figcaption></figure></div></section>
-<section class="pair"><div><small>CLI AND MCP</small><h2>Inspect a command</h2><p>List commands and read the input schema in PowerShell. Connect an MCP client over stdio with <code>--cli mcp</code>.</p><pre><code>&amp; ".\Phi Silica RTX.exe" --cli commands
-&amp; ".\Phi Silica RTX.exe" --cli schema text.run</code></pre><a href="https://github.com/oktay-du/phi-silica-rtx-app/blob/main/docs/reference/APP_CONTROL.md">Automation reference ↗</a></div><div><small>LOCAL DATA</small><h2>Know what connects</h2><p>Use Windows 11 x64. The app bundles its automation runtime. Optional model downloads, Microsoft services, media components and package management can require internet access.</p><p>This site serves static files on GitHub Pages. It does not collect credentials, scan hardware or upload project files.</p><a href="https://github.com/oktay-du/phi-silica-rtx-app/blob/main/SECURITY.md">Security policy ↗</a></div></section></main>
-<footer><span>Phi Silica RTX · v1.2.16</span><a href="https://github.com/oktay-du/phi-silica-rtx-app/blob/main/LICENSE">License</a><a href="https://github.com/oktay-du/phi-silica-rtx-app/issues">Issues</a><a href="#top">Back to top ↑</a></footer></body></html>
+</head><body>
+<nav class="wrap" aria-label="Hauptmenü"><span class="brand">Phi Silica RTX</span><div class="row"><a href="#tour">Rundgang</a><a href="#start">Installation</a><a href="https://github.com/oktay-du/phi-silica-rtx-app">GitHub ↗</a></div></nav>
+<main class="wrap"><div class="hero"><div>
+<p class="eyebrow">v1.2.16 · Build 3</p><h1>Windows-KI prüfen und fehlende Komponenten finden</h1><p class="lead">Prüfe, welche KI-Funktionen dein Windows-PC unterstützt. Teste Phi Silica und lokale Alternativen einzeln und entscheide dann, welche Pakete du ergänzen möchtest.</p>
+<div class="buttons"><a href="https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.16-build.3/phi-silica-rtx-app-1.2.16-x64.exe">Windows x64 · EXE</a><a href="https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.16-build.3/phi-silica-rtx_1.2.16-3_all.deb">Debian · DEB</a></div>
+<small>Windows mit Desktop, CLI und MCP. Debian mit CLI und MCP.</small>
+<small><a href="https://github.com/oktay-du/phi-silica-rtx-app/releases/tag/v1.2.16-build.3">Versionshinweise</a> · <a href="https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.16-build.3/SHA256SUMS.txt">SHA-256</a></small></div>
+<figure><a href="images/phi-view-1.png"><img src="images/phi-view-1.png" alt="Phi Silica RTX · Windows-KI im Überblick in voller Größe"></a>
+<figcaption>Phi Silica RTX für Windows · <a href="images/phi-walkthrough.gif">Ablauf als GIF ansehen</a></figcaption></figure></div>
+<section id="tour"><h2>So arbeitest du mit Phi Silica RTX</h2><div class="grid"><article><a href="images/phi-view-1.png"><img src="images/phi-view-1.png" alt="Windows-KI im Überblick vergrößern" loading="lazy"></a><h3>Verfügbarkeit prüfen</h3><p>Prüfe zuerst den Status der Windows-Dienste und KI-Komponenten. Die App zeigt an, welche Schnittstellen auf diesem Rechner antworten.</p></article><article><a href="images/phi-view-2.png"><img src="images/phi-view-2.png" alt="Modelle und Apps vergrößern" loading="lazy"></a><h3>Passende Pakete ergänzen</h3><p>Lies den Installationsplan und wähle nur die Komponenten aus, die du benötigst. Einzelne Schritte können Administratorrechte erfordern.</p></article><article><a href="images/phi-view-3.png"><img src="images/phi-view-3.png" alt="Textwerkzeuge vergrößern" loading="lazy"></a><h3>Ein Modell testen</h3><p>Stelle eine kurze Textaufgabe. Wenn ein alternatives Modell antwortet, lässt sich daraus noch keine Unterstützung für Phi Silica ableiten.</p></article></div></section><section id="start"><h2>Installieren und loslegen</h2>
+<p>Öffne unter Windows die <a href="https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.16-build.3/phi-silica-rtx-app-1.2.16-x64.exe">Setup-EXE</a>. SharedSetup ist enthalten. Prüfe Zielordner und Lizenzen und bestätige die Installation. Wenn du keine Netzwerkverwaltung brauchst, entferne das Häkchen bei „SharedSetup Network“. Die Option richtet einen Autostart für dein Benutzerkonto ein. Öffne anschließend <strong>Phi Silica RTX.exe</strong>.</p><p>Öffne die Übersicht und starte die Prüfung. Welche Funktionen verfügbar sind, hängt von Windows-Version, Hardware und installierten Komponenten ab. Eine RTX-GPU allein garantiert kein Phi Silica.</p>
+<p>Für ein Update schließt du die App und öffnest die neue Setup-EXE. Sichere deine Profile vorher. Meldet das Setup lokal geänderte Dateien, prüfe sie vor dem nächsten Versuch.</p><details open><summary>Debian mit CLI und MCP</summary><p>Unter Linux kannst du über CLI und MCP einen lokalen Modellserver ansprechen. Windows-Dienste, Windows-Reparatur und Microsoft Phi Silica selbst stehen dort nicht zur Verfügung. Öffne ein Terminal im Downloadordner. APT installiert das <a href="https://github.com/oktay-du/phi-silica-rtx-app/releases/download/v1.2.16-build.3/phi-silica-rtx_1.2.16-3_all.deb">DEB-Paket</a> mit seinen Abhängigkeiten. Die zweite Zeile zeigt die Befehle, die dritte startet den MCP-Server über die Standardein- und -ausgabe.</p><pre><code>sudo apt install ./phi-silica-rtx_1.2.16-3_all.deb
+phi-silica-rtx commands
+phi-silica-rtx mcp</code></pre></details><details><summary>Windows mit CLI und MCP bedienen</summary><p>Öffne PowerShell im Installationsordner. Der erste Befehl zeigt die verfügbaren Befehle. Der zweite startet den MCP-Server der installierten App. Im MCP-Client verwendest du den vollständigen Programmpfad und die gezeigten Argumente.</p>
+<pre><code>&amp; &quot;.\Phi Silica RTX.exe&quot; --cli commands
+&amp; &quot;.\Phi Silica RTX.exe&quot; --cli mcp</code></pre></details>
+<details><summary>Mit CLI oder MCP installieren und aktualisieren</summary>
+<p>Öffne PowerShell im Downloadordner. Prüfe zuerst den Installationsplan für einen leeren Zielordner.</p><pre><code>$setup = &quot;.\phi-silica-rtx-app-1.2.16-x64.exe&quot;
+$ziel = &quot;$env:LOCALAPPDATA\Programs\phi-silica-rtx-app&quot;
+$env:SHAREDSETUP_REPORT = &quot;$env:TEMP\phi-plan.txt&quot;
+Start-Process $setup -Wait -ArgumentList &quot;--plan install `&quot;$ziel`&quot; --no-network&quot;
+Get-Content $env:SHAREDSETUP_REPORT</code></pre>
+<p>Führe den nächsten Schritt nur aus, wenn du den Plan geprüft hast und die im Assistenten gezeigten Lizenzen akzeptierst. Die Netzwerkverwaltung bleibt aus.</p><pre><code>Start-Process $setup -Wait -PassThru -ArgumentList &quot;--apply install `&quot;$ziel`&quot; --confirm --accept --no-network&quot;</code></pre>
+<p>Für ein Update setzt du <code>$ziel</code> auf den registrierten Installationsordner und ersetzt in beiden Schritten <code>install</code> durch <code>update</code>.</p>
+<p>Für MCP startest du die heruntergeladene EXE mit <code>--setup-mcp</code>. Mit <code>setup_plan</code> ermittelst du die passende Aktion. <code>setup_install</code> und <code>setup_update</code> führen sie nach Bestätigung am Rechner aus.</p></details></section></main><footer class="wrap"><span>Phi Silica RTX · v1.2.16 · Build 3</span><div class="row"><a href="https://github.com/oktay-du/phi-silica-rtx-app#readme">English</a><a href="https://github.com/oktay-du/phi-silica-rtx-app/issues">Probleme melden</a><a href="https://github.com/oktay-du/phi-silica-rtx-app/blob/main/LICENSE">Lizenz</a></div></footer></body></html>

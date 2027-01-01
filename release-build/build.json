@@ -1,10 +1,16 @@
 {
-  "engine": "SharedSetup 4.5.1",
-  "engineSHA256": "456b80bf8c5e718077549bcbf745e2370cd5aaa1cf5dcdd43ff3631505b83fd4",
   "app": "phi",
   "version": "1.2.16",
-  "revision": 2,
-  "base": "v1.2.16",
-  "sourceChanges": [],
-  "notes": "Windows installer revision. The application version remains the same. Earlier build guides describe the base distribution. Use release-build/profile.json with the matching engine and baseline. No signing credentials included."
+  "revision": 3,
+  "base": "v1.2.16-build.2",
+  "installer": "phi-silica-rtx-app-1.2.16-x64.exe",
+  "engine": "SharedSetup 4.6.0",
+  "engineSHA256": "420b94e7f6e7b6cc375b1f53335b1eb13a5089c3cebd5cb325bd35d1d285cd9b",
+  "source": "Previous verified payload with updated desktop/Phi.cs launcher and release-build metadata",
+  "inputSHA256": "44e647e6385a1ca3fa13fe32ac47dffee26c859f7bd4cde3350691a187f67025",
+  "additionalFiles": [
+    "CLI-MCP.txt",
+    "SharedSetup-dependencies.json"
+  ],
+  "entrySHA256": "72c6470d900f04dcf5510756d2080b1697ef3d92d423002c2adccf269c5748bf"
 }

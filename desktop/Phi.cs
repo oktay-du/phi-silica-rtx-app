@@ -15,10 +15,25 @@ using System.Web.Script.Serialization;
 [assembly:System.Reflection.AssemblyVersion("1.2.16.0")]
 [assembly:System.Reflection.AssemblyProduct("Phi Silica RTX")]
 namespace PhiDesktop {
+static class DesktopPaths {
+    // A new user profile can have a known LocalAppData path before the directory exists.
+    // Resolve the location without falling back to the process working directory.
+    public static string LocalData {
+        get {
+            var path=Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData,
+                Environment.SpecialFolderOption.DoNotVerify);
+            if(string.IsNullOrWhiteSpace(path) || !Path.IsPathRooted(path)
+                || !string.Equals(Path.GetFullPath(path),path,StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("Windows could not resolve the local application data folder.");
+            return path;
+        }
+    }
+}
+
 static class UiText {
     public static readonly string[] Codes={"en","de","tr","ar"};
     public static readonly string[] Names={"English","Deutsch","Türkçe","العربية"};
-    static readonly string FileName=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"App-Verbund","Phi","language.txt");
+    static readonly string FileName=Path.Combine(DesktopPaths.LocalData,"App-Verbund","Phi","language.txt");
     static readonly Dictionary<string,string[]> Messages=new JavaScriptSerializer().Deserialize<Dictionary<string,string[]>>(Payload.Messages);
     public static int Current {get; private set;}
     static UiText(){
@@ -63,7 +78,7 @@ static class Engine {
     static void Unpack(bool python=true, bool host=true) {
         lock(gate) {
             if((!python || pythonReady) && (!host || hostReady)) return;
-            var parent=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"App-Verbund","Phi");
+            var parent=Path.Combine(DesktopPaths.LocalData,"App-Verbund","Phi");
             string path=root ?? Path.Combine(parent,Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(path);
             var created=new List<string>();
@@ -244,7 +259,7 @@ sealed class Window : Form {
     readonly FlowLayoutPanel nav=new FlowLayoutPanel();
     readonly MatrixPanel body=new MatrixPanel();
     readonly CheckBox rain=new CheckBox{Text=T("Matrix effect"),Width=184,Height=35,ForeColor=Mint,Margin=new Padding(15,0,0,0)};
-    readonly string setting=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"App-Verbund","Phi","matrix.json");
+    readonly string setting=Path.Combine(DesktopPaths.LocalData,"App-Verbund","Phi","matrix.json");
     bool contrast,reduce;
     volatile bool stopRequested;
     readonly List<string> chatLog=new List<string>();
@@ -522,7 +537,7 @@ sealed class Window : Form {
     void PollNavigation(){
         if(IsDisposed||!Visible||!Enabled)return;
         try{
-            var dir=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"App-Verbund","Navigation","phi");
+            var dir=Path.Combine(DesktopPaths.LocalData,"App-Verbund","Navigation","phi");
             Directory.CreateDirectory(dir);
             var json=new JavaScriptSerializer();
             if(!running)foreach(var path in Directory.GetFiles(dir,"*.request").OrderBy(f=>File.GetLastWriteTimeUtc(f))){
@@ -638,7 +653,7 @@ sealed class Window : Form {
             Row(Btn(T("Check system"),()=>Run("Check"),176,true),Btn(T("Test models"),()=>Run("Verify"),176));
             Row(Btn(T("Check runtime"),CheckRuntimeApproval,200));
             Info(T("Windows AI, WinML and media runtimes are independent of the PyTorch matrix test profile."),60);
-            string shared=Environment.GetEnvironmentVariable("APP_CONTROL_ENV_HOME")??Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"App-Verbund","Envs");
+            string shared=Environment.GetEnvironmentVariable("APP_CONTROL_ENV_HOME")??Path.Combine(DesktopPaths.LocalData,"App-Verbund","Envs");
             string profile=Path.Combine(shared,"torch-2.17.0.dev20261228-cu135-cp314-win64-v1");
             bool installed=File.Exists(Path.Combine(profile,"profile.lock"))&&File.Exists(Path.Combine(profile,"Scripts","python.exe"));
             Info((T("Shared CUDA profile /")+"   ")+(installed?T("Present · Check GPU in the model studio"):T("Not set up · Optional for Phi")),52);
@@ -679,7 +694,7 @@ sealed class Window : Form {
             Title("Windows",T("Open installed apps or check system status before restoring."));
             Row(Btn(T("Installed apps"),()=>Run("Apps"),180),Btn(T("Check system"),()=>Run("Check"),180));
             Info(T("Restoring may change Windows services and previously saved settings."),58);
-            var folder=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"PhiSilicaRTXApp","backups");
+            var folder=Path.Combine(DesktopPaths.LocalData,"PhiSilicaRTXApp","backups");
             var files=Directory.Exists(folder)?Directory.GetFiles(folder,"windows-ai-*.json").Select(f=>Path.GetFileName(f)).OrderByDescending(n=>n).ToArray():new string[0];
             if(files.Length==0)Info(T("No backups yet."));
             else{

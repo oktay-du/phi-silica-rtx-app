@@ -1,0 +1,7 @@
+phi-silica-rtx-app 1.2.16
+
+PowerShell · from the installation folder
+& ".\Phi Silica RTX.exe" --cli commands
+& ".\Phi Silica RTX.exe" --cli mcp
+
+https://github.com/oktay-du/phi-silica-rtx-app
