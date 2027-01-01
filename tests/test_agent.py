@@ -9,7 +9,7 @@ import agent
 class PhiAgentTests(unittest.TestCase):
     def test_contract(self):
         api = agent.build()
-        self.assertEqual(len(api.listing()), 28)
+        self.assertEqual(len(api.listing()), 29)
         api.call("ui.navigate", {"route": "models"})
         self.assertEqual(api.call("ui.back", {})["route"], "home")
         with self.assertRaises(ValueError):
@@ -59,3 +59,18 @@ class PhiAgentTests(unittest.TestCase):
             dict(req, method="tools/call", params={"name": "phi_ui__back"})
         )
         self.assertFalse(response["result"]["isError"])
+
+
+class ProviderEvidenceTests(unittest.TestCase):
+    def test_sdk_is_not_cli_or_inference(self):
+        with (
+            patch("importlib.util.find_spec", return_value=object()) as check,
+            patch("subprocess.run") as run,
+        ):
+            status = agent.build().call("providers.status", {})
+            check.assert_called_once_with("foundry_local_sdk")
+            self.assertTrue(status["optional"]["foundry_local_sdk"])
+            self.assertEqual(status["optional"]["foundryCLI"], "not tested")
+            self.assertEqual(status["generation"], "not tested")
+            self.assertNotIn("Windows", status["providers"])
+            run.assert_not_called()

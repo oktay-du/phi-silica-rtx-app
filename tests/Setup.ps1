@@ -65,7 +65,7 @@ if ($PSVersionTable.PSVersion.Major -ge 7) {
         catch { if ($_.Exception.Message -notlike 'Managed GPU*') {throw} }
         $env:PHI_V1_MODEL_PORT='8080'
         $env:APP_CONTROL_GPU_POLICY='managed'
-        try { Invoke-Text 'sample'; throw 'Ollama should be deferred' }
+        try { Invoke-NeuralSplice 'sample'; throw 'NeuralSplice should be deferred' }
         catch { if ($_.Exception.Message -notlike 'Managed GPU*') {throw} }
     } finally {
         $env:APP_CONTROL_GPU_POLICY=$prior

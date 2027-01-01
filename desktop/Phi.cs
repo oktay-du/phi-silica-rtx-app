@@ -12,7 +12,7 @@ using System.Security.Cryptography;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 
-[assembly:System.Reflection.AssemblyVersion("1.2.12.0")]
+[assembly:System.Reflection.AssemblyVersion("1.2.16.0")]
 [assembly:System.Reflection.AssemblyProduct("Phi Silica RTX")]
 namespace PhiDesktop {
 static class UiText {
@@ -52,53 +52,66 @@ static class UiText {
 
 static class Engine {
     public static readonly string[] Actions = { "Plan","Check","Verify","Ask","Text","OCR","Media","Setup","Open","Apps","RestoreSnapshot" };
-    public static readonly string[] Models = {"PhiSilica","Phi3","Phi4","Aion","Media","PowerToys","AIDevGallery","FoundryLocal","Ollama","Copilot","FoundryJS"};
+    public static readonly string[] Models = {"PhiSilica","Phi3","Phi4","Aion","Media","PowerToys","AIDevGallery","FoundryLocal","Copilot","FoundryJS"};
     public static readonly string[] TextModes = {"generate","summarize","rewrite","structured","table","embed","context","prompt-length","stream"};
-    public static readonly string[] Backends = {"Auto","Windows","Phi3","Phi4","Ollama","Aion"};
+    public static readonly string[] Backends = {"Auto","Windows","Phi3","Phi4","NeuralSplice","Aion"};
     public static readonly string[] Media = {"speech","cutout","scale","erase"};
     public static readonly string[] Languages = {"de","en","tr","fr","it","es"};
     static string root;
-    static void Unpack() {
-        if (root!=null) return;
-        var parent=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"App-Verbund","Phi");
-        string path=Path.Combine(parent,Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(path);
-        try {
-            byte[] raw=new byte[Payload.Length];
-            using(var input=File.OpenRead(typeof(Engine).Assembly.Location)) {
-                input.Seek(-raw.Length,SeekOrigin.End);
-                int offset=0;
-                while(offset<raw.Length) {
-                    int n=input.Read(raw,offset,raw.Length-offset);
-                    if(n==0) throw new EndOfStreamException();
-                    offset+=n;
+    static readonly object gate=new object();
+    static bool pythonReady, hostReady;
+    static void Unpack(bool python=true, bool host=true) {
+        lock(gate) {
+            if((!python || pythonReady) && (!host || hostReady)) return;
+            var parent=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"App-Verbund","Phi");
+            string path=root ?? Path.Combine(parent,Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(path);
+            var created=new List<string>();
+            try {
+                using(var input=File.OpenRead(typeof(Engine).Assembly.Location))
+                using(var mapped=System.IO.MemoryMappedFiles.MemoryMappedFile.CreateFromFile(input,null,0,System.IO.MemoryMappedFiles.MemoryMappedFileAccess.Read,HandleInheritability.None,true))
+                using(var raw=mapped.CreateViewStream(input.Length-Payload.Length,Payload.Length,System.IO.MemoryMappedFiles.MemoryMappedFileAccess.Read)) {
+                    using(var hash=SHA256.Create())
+                        if(BitConverter.ToString(hash.ComputeHash(raw)).Replace("-","")!=Payload.Hash)
+                            throw new InvalidDataException(T("Package verification failed."));
+                    raw.Position=0;
+                    using(var z=new ZipArchive(raw,ZipArchiveMode.Read)) {
+                        foreach(var e in z.Entries) {
+                            bool py=e.FullName.StartsWith("python/",StringComparison.Ordinal) || e.FullName.EndsWith(".py",StringComparison.Ordinal);
+                            if(py ? (!python || pythonReady) : (!host || hostReady)) continue;
+                            var file=Path.GetFullPath(Path.Combine(path,e.FullName));
+                            if(!file.StartsWith(path+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase))throw new InvalidDataException();
+                            Directory.CreateDirectory(Path.GetDirectoryName(file));
+                            using(var dest=new FileStream(file,FileMode.CreateNew,FileAccess.Write,FileShare.None)){
+                                created.Add(file);
+                                using(var source=e.Open())source.CopyTo(dest);
+                            }
+                        }
+                    }
                 }
+                pythonReady|=python;hostReady|=host;root=path;
+            } catch {
+                foreach(var file in created) try { File.Delete(file); } catch(IOException){}
+                if(root==null) try{Directory.Delete(path,true);}catch(IOException){}
+                throw;
             }
-            using(var hash=SHA256.Create())
-                if(BitConverter.ToString(hash.ComputeHash(raw)).Replace("-","")!=Payload.Hash)
-                    throw new InvalidDataException(T("Package verification failed."));
-            using(var z=new ZipArchive(new MemoryStream(raw),ZipArchiveMode.Read)) {
-                foreach(var e in z.Entries) {
-                    var file=Path.GetFullPath(Path.Combine(path,e.FullName));
-                    if(!file.StartsWith(path+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase))throw new InvalidDataException();
-                    Directory.CreateDirectory(Path.GetDirectoryName(file));
-                    e.ExtractToFile(file);
-                }
-            }
-            root=path;
-        } catch { try{Directory.Delete(path,true);}catch(IOException){} throw; }
+        }
     }
     public static void Close() {
         if(root!=null) try { Directory.Delete(root,true); } catch(IOException){}catch(UnauthorizedAccessException){}
     }
     public static Dictionary<string,object> OnlineUpdate(object request) {
-        Unpack();
+        Unpack(true,false);
         var json=new JavaScriptSerializer();
-        var start=new ProcessStartInfo(Path.Combine(root,"python","python.exe"), "-I -B -X utf8 -m desktop_update");
+        var start=new ProcessStartInfo(Path.Combine(root,"python","python.exe"), "-P -B -X utf8 -m desktop_update");
         start.WorkingDirectory=root;
         start.UseShellExecute=false;
         start.CreateNoWindow=true;
         start.RedirectStandardOutput=true;
+        // The embedded python314._pth confines imports. -I ignores PYTHON_JIT.
+        foreach (var key in start.EnvironmentVariables.Keys.Cast<string>().Where(k => k.StartsWith("PYTHON", StringComparison.OrdinalIgnoreCase)).ToArray())
+            start.EnvironmentVariables.Remove(key);
+        start.EnvironmentVariables["PYTHON_JIT"]=Environment.GetEnvironmentVariable("PYTHON_JIT")=="0"?"0":"1";
         start.EnvironmentVariables["APP_CONTROL_DESKTOP_EXE"]=typeof(Engine).Assembly.Location;
         start.EnvironmentVariables["AV_GUI_REQUEST"]=json.Serialize(request);
         using(var process=Process.Start(start)){
@@ -111,13 +124,17 @@ static class Engine {
         }
     }
     public static int Cli(string[] args) {
-        Unpack();
+        Unpack(true,args.Length!=1 || !new[]{"commands","capabilities","schema","mcp-config","--runtime-local"}.Contains(args[0]));
         var start=new ProcessStartInfo(Path.Combine(root,"python","python.exe"),
-            "-I -B -u -X utf8 -m agent");
+            "-P -B -u -X utf8 -m agent");
         start.WorkingDirectory=root;
         start.UseShellExecute=false;
         start.CreateNoWindow=true;
         start.RedirectStandardInput=start.RedirectStandardOutput=start.RedirectStandardError=true;
+        // The embedded python314._pth confines imports. -I ignores PYTHON_JIT.
+        foreach (var key in start.EnvironmentVariables.Keys.Cast<string>().Where(k => k.StartsWith("PYTHON", StringComparison.OrdinalIgnoreCase)).ToArray())
+            start.EnvironmentVariables.Remove(key);
+        start.EnvironmentVariables["PYTHON_JIT"]=Environment.GetEnvironmentVariable("PYTHON_JIT")=="0"?"0":"1";
         start.EnvironmentVariables["APP_CONTROL_DESKTOP_EXE"]=typeof(Engine).Assembly.Location;
         start.EnvironmentVariables["APP_CONTROL_PHI_ARGS"]=new JavaScriptSerializer().Serialize(args);
         start.EnvironmentVariables["DOTNET_ROOT"]=Path.Combine(root,"dotnet");
@@ -135,7 +152,7 @@ static class Engine {
     }
     public static int Execute(Dictionary<string,object> args, Action<string> log, Func<bool> cancel=null) {
         if(!Actions.Contains((string)args["Action"])) throw new ArgumentException(T("Unknown function."));
-        Unpack();
+        Unpack(false,true);
         var enc=new UTF8Encoding(false);
         var start=new ProcessStartInfo(Path.Combine(root,"dotnet","dotnet.exe"),
             "exec --runtimeconfig host.runtimeconfig.json pwsh/pwsh.dll -NoProfile -NoLogo -NonInteractive -STA -File Host.ps1");
@@ -438,7 +455,7 @@ sealed class Window : Form {
         nav.Dock=DockStyle.Left;nav.Width=232;nav.WrapContents=false;nav.AutoScroll=true;nav.FlowDirection=FlowDirection.TopDown;
         nav.Padding=new Padding(8,20,3,12);nav.BackColor=PanelColor;
         nav.Controls.Add(LabelFor("  Phi Silica RTX",194,40,17,true,Mint));
-        nav.Controls.Add(LabelFor("   WINDOWS AI     /     1.2.12",190,42,9,true));
+        nav.Controls.Add(LabelFor("   WINDOWS AI     /     1.2.16",190,42,9,true));
         string[] pages={"Overview","Chat","Text tools","Text recognition","Media","Models & apps","Diagnostics","Windows","Settings"};
         for(int i=0;i<pages.Length;i++){
             int index=i;
@@ -619,9 +636,10 @@ sealed class Window : Form {
         } else if(index==6){
             Title(T("Diagnostics"),T("The system check reads the current status. Model tests may run local inference and use the GPU."));
             Row(Btn(T("Check system"),()=>Run("Check"),176,true),Btn(T("Test models"),()=>Run("Verify"),176));
+            Row(Btn(T("Check runtime"),CheckRuntimeApproval,200));
             Info(T("Windows AI, WinML and media runtimes are independent of the PyTorch matrix test profile."),60);
             string shared=Environment.GetEnvironmentVariable("APP_CONTROL_ENV_HOME")??Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"App-Verbund","Envs");
-            string profile=Path.Combine(shared,"torch-2.9.1-cu128-cp312-win64-v1");
+            string profile=Path.Combine(shared,"torch-2.17.0.dev20261228-cu135-cp314-win64-v1");
             bool installed=File.Exists(Path.Combine(profile,"profile.lock"))&&File.Exists(Path.Combine(profile,"Scripts","python.exe"));
             Info((T("Shared CUDA profile /")+"   ")+(installed?T("Present · Check GPU in the model studio"):T("Not set up · Optional for Phi")),52);
         } else {
@@ -654,7 +672,7 @@ sealed class Window : Form {
                 Row(Btn(T("Check for updates"),()=>OnlineUpdate("check"),240,true),install);
                 Row(approval);
                 Info(T("About"));
-                var proof=LabelFor("Phi Silica RTX · Version 1.2.12 · GitHub Releases",W,70);
+                var proof=LabelFor("Phi Silica RTX · Version 1.2.16 · GitHub Releases",W,70);
                 body.Controls.Add(proof);
                 ReadReceipt(proof);
             } else {
@@ -736,6 +754,37 @@ sealed class Window : Form {
             status.Text=String.Format(T("{0}/{1} completed · {2} errors"),done,jobs.Count,errors);
         }
     }
+    static string ReadRuntimeApproval(){
+        var start=new ProcessStartInfo(typeof(Engine).Assembly.Location,"--cli capabilities");
+        start.UseShellExecute=false;
+        start.CreateNoWindow=true;
+        start.RedirectStandardOutput=start.RedirectStandardError=true;
+        using(var process=Process.Start(start)){
+            var stdout=process.StandardOutput.ReadToEndAsync();
+            var drain=process.StandardError.BaseStream.CopyToAsync(Stream.Null);
+            if(!process.WaitForExit(30000)){process.Kill();throw new TimeoutException();}
+            if(process.ExitCode!=0 || !Task.WaitAll(new Task[]{stdout,drain},2000))throw new IOException();
+            var doc=new JavaScriptSerializer().Deserialize<Dictionary<string,object>>(stdout.Result);
+            var result=(Dictionary<string,object>)doc["result"];
+            var state=(Dictionary<string,object>)result["sharedSetupV3"];
+            string value=(string)state["approval"];
+            if((int)state["schema"]!=3 || (string)state["appId"]!="phi" ||
+               !new[]{"missing","invalid","approved","unsupported","not-required"}.Contains(value))throw new InvalidDataException();
+            return "SharedSetup v3 · "+T(value)+" · "+T((bool)state["verified"]?"Runtime verified":"Runtime not verified");
+        }
+    }
+
+    async void CheckRuntimeApproval(){
+        if(running)return;
+        running=true;body.Enabled=nav.Enabled=false;
+        try{
+            status.Text=T("Checking runtime");
+            var summary=await Task.Run(()=>ReadRuntimeApproval());
+            if(!IsDisposed){status.Text=summary;output.AppendText(summary+Environment.NewLine);}
+        }catch(Exception){if(!IsDisposed)status.Text=T("Runtime not verified");}
+        finally{running=false;if(!IsDisposed)body.Enabled=nav.Enabled=true;}
+    }
+
     async void Run(string action,params string[] fields){
         if(running)return;
         var args=new Dictionary<string,object>{{"Action",action},{"Gui",true}};

@@ -1,0 +1,17 @@
+{
+  "Id": "phi",
+  "Name": "Phi Silica RTX",
+  "Version": "1.2.16",
+  "Folder": "phi-silica-rtx-app",
+  "Entry": "Phi Silica RTX.exe",
+  "Licenses": [
+    "LICENSE"
+  ],
+  "Preserve": [
+    "provider-selection.json",
+    "package-cache"
+  ],
+  "AllowMove": false,
+  "Components": null,
+  "BuildRevision": 2
+}

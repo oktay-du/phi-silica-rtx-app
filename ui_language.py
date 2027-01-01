@@ -8,6 +8,31 @@ LANGUAGES = ("en", "de", "tr", "ar")
 NAMES = ("English", "Deutsch", "Türkçe", "العربية")
 # English key -> German, Turkish, Arabic
 MESSAGES = {
+    "Check runtime": (
+        "Laufzeit prüfen",
+        "Çalışma zamanını denetle",
+        "فحص بيئة التشغيل",
+    ),
+    "Checking runtime": (
+        "Laufzeit wird geprüft",
+        "Çalışma zamanı denetleniyor",
+        "جارٍ فحص بيئة التشغيل",
+    ),
+    "Runtime verified": (
+        "Laufzeit bestätigt",
+        "Çalışma zamanı doğrulandı",
+        "تم التحقق من بيئة التشغيل",
+    ),
+    "Runtime not verified": (
+        "Laufzeit nicht bestätigt",
+        "Çalışma zamanı doğrulanmadı",
+        "لم يتم التحقق من بيئة التشغيل",
+    ),
+    "approved": ("freigegeben", "onaylandı", "معتمد"),
+    "invalid": ("ungültig", "geçersiz", "غير صالح"),
+    "missing": ("fehlt", "eksik", "مفقود"),
+    "unsupported": ("nicht unterstützt", "desteklenmiyor", "غير مدعوم"),
+    "not-required": ("nicht erforderlich", "gerekli değil", "غير مطلوب"),
     "Overview": ("Übersicht", "Genel bakış", "نظرة عامة"),
     "Settings": ("Einstellungen", "Ayarlar", "الإعدادات"),
     "Model or provider": (

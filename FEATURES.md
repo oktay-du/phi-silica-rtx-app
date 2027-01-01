@@ -1,4 +1,4 @@
-# PHI 1.2.12 · Feature inventory
+# PHI 1.2.16 · Feature inventory
 
 Generated from source declarations. Availability, permissions and hardware are checked at runtime.
 Native dialogs are curated where listed. Options and aliases can refer to the same feature.
@@ -39,6 +39,7 @@ Append the CLI column to `python agent.py`. Check the schema before supplying ar
 | `call models.open` | `phi_models__open` | False | Open the selected installed model. |
 | `call models.verify` | `phi_models__verify` | False | Test installed models. |
 | `call models.window` | `phi_models__window` | False | Open the Windows test window. |
+| `call providers.status` | `phi_providers__status` | True | Separate Windows AI, providers and optional SDK detection. No inference. |
 | `call system.apps` | `phi_system__apps` | False | Open Windows installed apps. |
 | `call system.check` | `phi_system__check` | True | Read component status. |
 | `call system.plan` | `phi_system__plan` | True | Inspect installation plan without installing. |
@@ -78,7 +79,7 @@ Append the CLI column to `python agent.py`. Check the schema before supplying ar
 - `-Action Verify`
 - `-Backend Aion`
 - `-Backend Auto`
-- `-Backend Ollama`
+- `-Backend NeuralSplice`
 - `-Backend Phi3`
 - `-Backend Phi4`
 - `-Backend Windows`
@@ -97,7 +98,6 @@ Append the CLI column to `python agent.py`. Check the schema before supplying ar
 - `-Models FoundryJS`
 - `-Models FoundryLocal`
 - `-Models Media`
-- `-Models Ollama`
 - `-Models Phi3`
 - `-Models Phi4`
 - `-Models PhiSilica`
@@ -145,4 +145,4 @@ Append the CLI column to `python agent.py`. Check the schema before supplying ar
 - `text`
 - `windows`
 
-<!-- features-sha256 892a184e43d0bece9e3f35bf64905aea37882875fb03ede645677d5ac6f83870 -->
+<!-- features-sha256 1bfae7dc6f4de46fecb42160b45170388cb1bcabf9df1681affc25edabc43c23 -->

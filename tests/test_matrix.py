@@ -8,7 +8,10 @@ from agent import build
 
 class MatrixPreference(unittest.TestCase):
     def test_persistent_local_preference(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, LOCALAPPDATA=tmp, PHI_ALLOW=""):
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.dict(os.environ, LOCALAPPDATA=tmp, PHI_ALLOW=""),
+        ):
             api = build()
             read, write = "appearance.matrix", "appearance.matrix-set"
             self.assertTrue(api.call(read, {})["enabled"])

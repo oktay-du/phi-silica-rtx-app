@@ -1,6 +1,5 @@
 """Typed local Phi commands. Requests use stdin, never interpolated command text."""
 
-import http.client
 import json
 import os
 import subprocess
@@ -11,7 +10,7 @@ from pathlib import Path
 from bridge import Bridge, schema
 
 HERE = Path(__file__).resolve().parent
-BACKENDS = ["Auto", "Windows", "Phi3", "Phi4", "Ollama", "Aion"]
+BACKENDS = ["Auto", "Windows", "Phi3", "Phi4", "NeuralSplice", "Aion"]
 TEXT = [
     "generate",
     "summarize",
@@ -30,6 +29,22 @@ $ErrorActionPreference='Stop'
 $p = [Console]::In.ReadToEnd() | ConvertFrom-Json -AsHashtable
 & ./Start.ps1 @p
 """
+
+
+def provider_evidence():
+    """Report SDK discovery separately from a CLI or a verified generation."""
+    from importlib.util import find_spec
+
+    try:
+        sdk = find_spec("foundry_local_sdk") is not None
+    except (ImportError, ValueError, OSError):
+        sdk = False
+    return {
+        "native": ["Windows"],
+        "providers": [name for name in BACKENDS if name not in ("Auto", "Windows")],
+        "optional": {"foundry_local_sdk": sdk, "foundryCLI": "not tested"},
+        "generation": "not tested",
+    }
 
 
 def invoke(action, **params):
@@ -82,6 +97,8 @@ def invoke(action, **params):
         raise RuntimeError(
             result.stderr.strip() or f"PowerShell returned {result.returncode}"
         )
+    if action in ("Ask", "Text") and not result.stdout.strip():
+        raise RuntimeError("No generation response returned by the provider")
     if action in ("Plan", "Check") and not result.stdout.strip():
         raise RuntimeError("No diagnostic output returned by the Windows runtime")
     return {"action": action, "output": result.stdout.strip()}
@@ -90,6 +107,8 @@ def invoke(action, **params):
 def local_chat(prompt, model="autotune", port=8080):
     if not 1024 <= port <= 65535:
         raise ValueError("Invalid port")
+    import http.client
+
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=180)
     try:
         body = {
@@ -152,7 +171,6 @@ def setup_selected(components):
         "PowerToys",
         "AIDevGallery",
         "FoundryLocal",
-        "Ollama",
         "Copilot",
         "FoundryJS",
     }
@@ -232,8 +250,13 @@ def batch(tool, items, language="en"):
     return [media(tool, **row, language=language) for row in rows]
 
 
-def build():
+def _update(*args, **kwargs):
     import desktop_update
+
+    return desktop_update.update(*args, **kwargs)
+
+
+def build():
     import ui_language
 
     app = Bridge(
@@ -271,13 +294,13 @@ def build():
         "app.update.status",
         "Read the app version and stable GitHub release source.",
         schema(),
-        lambda: desktop_update.update("status"),
+        lambda: _update("status"),
     )
     app.add(
         "app.update.check",
         "Check GitHub Releases online for a stable Windows x64 update.",
         schema(include_preview_="boolean"),
-        lambda **kw: desktop_update.update("check", **kw),
+        lambda **kw: _update("check", **kw),
         "online",
     )
     app.add(
@@ -289,7 +312,7 @@ def build():
             confirmed="boolean",
             include_preview_="boolean",
         ),
-        lambda **kw: desktop_update.update("install", **kw),
+        lambda **kw: _update("install", **kw),
         "download",
     )
     app.add(
@@ -325,6 +348,12 @@ def build():
         lambda components=None: invoke(
             "Plan", **({"Components": components} if components else {})
         ),
+    )
+    app.add(
+        "providers.status",
+        "Separate Windows AI, providers and optional SDK detection. No inference.",
+        schema(),
+        provider_evidence,
     )
     app.add("system.check", "Read component status.", schema(), lambda: invoke("Check"))
     app.add(
@@ -463,10 +492,18 @@ def build():
 
 
 if __name__ == "__main__":
+    from app_control_v1 import prefer_registered_python
+
+    prefer_registered_python("agent", HERE)
     try:
         args = sys.argv[1:]
         if not args and os.getenv("APP_CONTROL_DESKTOP_EXE"):
             args = json.loads(os.environ.pop("APP_CONTROL_PHI_ARGS", "[]"))
+        if args == ["--runtime-local"]:
+            from app_control_v1 import local_instance
+
+            print(json.dumps(local_instance()))
+            sys.exit(0)
         sys.exit(build().cli(args, [str(HERE / "agent.py")]))
     except Exception as error:  # noqa: BLE001 - isolate command and transport failures
         print(str(error), file=sys.stderr)

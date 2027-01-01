@@ -3,7 +3,6 @@
 import hashlib
 import json
 import runpy
-import os
 import shutil
 import subprocess
 import sys
@@ -56,6 +55,10 @@ files["host.runtimeconfig.json"] = json.dumps(
     {
         "runtimeOptions": {
             "tfm": "net10.0",
+            "configProperties": {
+                "System.Runtime.TieredCompilation": True,
+                "System.Runtime.TieredPGO": True,
+            },
             "framework": {"name": "Microsoft.WindowsDesktop.App", "version": "10.0.16"},
         }
     }
@@ -64,7 +67,7 @@ files.update(contents("python.zip", dest="python/"))
 for name in pins:
     if name.endswith(".whl"):
         files.update(contents(name, dest="python/"))
-files["python/python312._pth"] = b"python312.zip\n.\n..\n"
+files["python/python314._pth"] = b"python314.zip\n.\n..\n"
 for name in (
     "desktop_update.py",
     "desktop_session.py",

@@ -56,7 +56,7 @@ class Bridge:
         self.actions = {}
         self.v1 = Control(
             "phi-silica-rtx-app",
-            "1.2.12",
+            "1.2.16",
             prefix,
             routes,
             self.call,

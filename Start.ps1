@@ -1,10 +1,10 @@
 #Requires -Version 5.1
-# Phi Silica RTX App 1.2.12 | PolyForm Noncommercial 1.0.0
+# Phi Silica RTX App 1.2.16 | PolyForm Noncommercial 1.0.0
 [CmdletBinding()]
 param(
  [ValidateSet('Menu','Check','Prereqs','Setup','Full','Ask','Text','Open','Media','Plan','Upgrade','Channels','OCR','Apps','Verify','Test','Settings','RestoreApps','MachineRepair','RestoreSnapshot')][string]$Action='Menu',
- [ValidateSet('Auto','Windows','Phi3','Phi4','Ollama','Aion')][string]$Backend='Auto',
- [ValidateSet('PhiSilica','Phi3','Aion','Media','Phi4','PowerToys','AIDevGallery','FoundryLocal','Ollama','Copilot','FoundryJS')][string[]]$Models=@('PhiSilica','Phi3','Aion'),
+ [ValidateSet('Auto','Windows','Phi3','Phi4','NeuralSplice','Aion')][string]$Backend='Auto',
+ [ValidateSet('PhiSilica','Phi3','Aion','Media','Phi4','PowerToys','AIDevGallery','FoundryLocal','Copilot','FoundryJS')][string[]]$Models=@('PhiSilica','Phi3','Aion'),
  [switch]$AcceptAionLicense,
  [ValidateSet('generate','summarize','rewrite','structured','table','embed','context','prompt-length','stream')][string]$Operation='generate',
  [string]$Schema, [string]$FollowUp,
@@ -22,18 +22,21 @@ param(
 )
 $ErrorActionPreference='Stop'
 $script:exitCode=0
+if ($env:PYTHON_JIT -ne '0') { $env:PYTHON_JIT='1' }
+$env:PYTHONPATH=$null
+$env:PYTHONHOME=$null
+$env:PYTHONNOUSERSITE='1'
 if ($Components) {
     if ($PSBoundParameters.ContainsKey('Models')) { throw 'Use either -Models or -Components, not both.' }
-    $validComponents=@('PhiSilica','Phi3','Aion','Media','Phi4','PowerToys','AIDevGallery','FoundryLocal','Ollama','Copilot','FoundryJS')
+    $validComponents=@('PhiSilica','Phi3','Aion','Media','Phi4','PowerToys','AIDevGallery','FoundryLocal','Copilot','FoundryJS')
     $parsed=@($Components.Split(',') | ForEach-Object { $_.Trim() } | Where-Object { $_ } | Select-Object -Unique)
     if (!$parsed.Count -or ($parsed | Where-Object { $_ -notin $validComponents })) { throw 'Invalid component selection.' }
     $Models=$parsed
 }
+$script:readSnapshot=$null
 $script:apiState='Not tested'
 $script:windowsAfter=$null
 $root=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'PhiSilicaRTXApp'
-$server='http://127.0.0.1:11434'
-$model='phi3:mini'
 $appName='LocalAI.PhiSilicaRTXApp'
 $cache=Join-Path $root 'package-cache'
 function Approve([string]$message) {
@@ -162,8 +165,8 @@ function Install-WingetPackage([string]$Id) {
         if (!$winget) { throw 'Windows did not make App Installer available. Retry after Windows Update.' }
     }
     $pins=@{
-        'Microsoft.DotNet.SDK.10'='10.0.405';'Ollama.Ollama'='0.40.25';'Microsoft.PowerToys'='0.103.3551'
-        'Microsoft.FoundryLocal'='0.14.0.0';'OpenJS.NodeJS.LTS'='26.15.1';'Python.Python.3.11'='3.11.18'
+        'Microsoft.DotNet.SDK.10'='10.0.405';'Microsoft.PowerToys'='0.103.3551'
+        'Microsoft.FoundryLocal'='0.14.0.0';'OpenJS.NodeJS.LTS'='26.15.1';'Python.Python.3.14'='3.14.11'
         'Microsoft.EdgeWebView2Runtime'='159.0.4402.72';'Microsoft.VCRedist.2015+.x64'='14.52.37029.0'
         'Microsoft.WindowsAppRuntime.2'='2.7.2';'Microsoft.VCLibs.Desktop.14'='14.0.33728.0'
         'Gyan.FFmpeg.Shared'='9.1';'Microsoft.PowerShell'='7.6.11.0'
@@ -183,11 +186,6 @@ function Install-WingetPackage([string]$Id) {
     $env:Path=[Environment]::GetEnvironmentVariable('Path','Machine')+';'+[Environment]::GetEnvironmentVariable('Path','User')
 }
 function Show-Status($Kind,$Message,$Color) { Write-Host "$Kind  $Message" -ForegroundColor $Color }
-function Find-Ollama { Find-Executable @("$env:LOCALAPPDATA\Programs\Ollama\ollama.exe","$env:ProgramFiles\Ollama\ollama.exe",'ollama.exe') }
-function Test-Ollama {
-    try { return [bool](Invoke-RestMethod -MaximumRedirection 0 "$server/api/version" -TimeoutSec 3 -NoProxy).version }
-    catch { return $false }
-}
 function Test-PhiMiniCurrent([string]$Target) {
     $proj=Join-Path $workspace 'tools/PhiMini/PhiMini.csproj'
     $sourceStamp=(Get-FileHash -LiteralPath "$workspace/tools/PhiMini/Program.cs").Hash+(Get-FileHash -LiteralPath $proj).Hash
@@ -287,8 +285,7 @@ function Start-PhiText([string]$Question,[switch]$Phi4) {
     }
     if ($ComputeBackend -ne 'Auto') {throw "Selected backend unavailable: $ComputeBackend"}
     if ($Phi4) {throw 'Phi-4 Mini failed on DirectML and CPU. Check the model cache and driver.'}
-    if (!(Test-Ollama)) {throw 'Windows ML failed and Ollama is offline. Retry Setup for Phi-3.'}
-    Invoke-Text $Question
+    throw 'Windows ML failed on DirectML and CPU. Retry Setup for Phi-3.'
 }
 function Test-PhiMini([switch]$Setup,[switch]$Phi4) {
     $previousQuality=$script:phiQuality
@@ -317,53 +314,21 @@ function Test-PhiMini([switch]$Setup,[switch]$Phi4) {
         if ($summary[$label] -like 'Failed: Windows ML client or Phi-* weights missing*') {break}
     }
     if ($Phi4 -or $ComputeBackend -ne 'Auto') {$script:phiQuality=$previousQuality;return}
-    Invoke-JobStep 'Ollama' {
-        if ($Setup) {Enable-LocalText}
-        if (!(Test-Ollama)){throw 'Ollama is offline.'}
-        $answer=Invoke-Text $query
-        if ([string]::IsNullOrWhiteSpace($answer)) { throw 'No generated tokens.' }
-        $script:phiQuality=if ($answer -match '\bParis\b') {'Correct (Paris)'}else{'Generated text but missed the reference answer (Paris).'}
-    }
+    $script:phiQuality=$previousQuality
 }
 
-function Enable-LocalText {
-    if (!(Test-Ollama)) {
-        $bin=Find-Ollama
-        if (!$bin) { Install-WingetPackage 'Ollama.Ollama'; $bin=Find-Ollama }
-        if (!(Test-Ollama)) {
-            if (!$bin) { throw 'The Ollama program is missing after setup.' }
-            $old=$env:OLLAMA_HOST
-            try {
-                $env:OLLAMA_HOST=$server
-                Start-Process -FilePath $bin -ArgumentList 'serve' -WindowStyle Hidden | Out-Null
-            } finally { $env:OLLAMA_HOST=$old }
-            for($i=0;$i -lt 30 -and !(Test-Ollama);$i++){ Start-Sleep -Seconds 1 }
-            if (!(Test-Ollama)) { throw 'The local Ollama server did not start.' }
-        }
-    }
-    $pinnedDigest='4f222292793889a9a40a020799cfd28d53f3e01af25d48e06c5e708610fc47e9'
-    $tags=Invoke-RestMethod -MaximumRedirection 0 "$server/api/tags" -NoProxy -TimeoutSec 10
-    if ($model -notin @($tags.models.name)) {
-        Write-Host "Downloading $model via the local Ollama service..."
-        $body=@{name=$model;stream=$false}|ConvertTo-Json -Compress
-        $result=Invoke-RestMethod -MaximumRedirection 0 "$server/api/pull" -NoProxy -Method Post -Body $body -ContentType 'application/json' -TimeoutSec 1800
-        if ($result.status -ne 'success') { throw 'The model download did not complete.' }
-        $tags=Invoke-RestMethod -MaximumRedirection 0 "$server/api/tags" -NoProxy -TimeoutSec 10
-    }
-    $installed=@($tags.models | Where-Object name -eq $model) | Select-Object -First 1
-    if (!$installed -or $installed.digest -ne $pinnedDigest) {
-        throw "Ollama model $model digest does not match the pinned manifest. Refusing to use an unverified model revision."
-    }
-}
-function Invoke-Text([string]$Question) {
+function Invoke-NeuralSplice([string]$Question) {
     Assert-DirectGpu
-    if ([string]::IsNullOrWhiteSpace($Question)) { throw 'Enter a question.' }
-    $body=@{model=$model;prompt=$Question;stream=$false;keep_alive=0;options=@{num_predict=256}}|ConvertTo-Json -Compress
-    $reply=Invoke-RestMethod -MaximumRedirection 0 "$server/api/generate" -Method Post -NoProxy -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($body)) -TimeoutSec 240
-    if (!$reply.done -or [string]::IsNullOrWhiteSpace($reply.response)) { throw 'The local model returned an empty or incomplete response.' }
-    $script:answerEngine="Ollama / $model"
-    Write-Host "Ollama / $model" -ForegroundColor Green
-    $reply.response.Trim()
+    $base='http://127.0.0.1:18092/v1'
+    $models=Invoke-RestMethod "$base/models" -NoProxy -MaximumRedirection 0 -TimeoutSec 4
+    $ids=@($models.data | Where-Object { $_.id -is [string] -and $_.id.Trim() } | ForEach-Object { $_.id })
+    if ($ids.Count -ne 1) {throw 'Select one active model in NeuralSplice.'}
+    $body=@{model=$ids[0];messages=@(@{role='user';content=$Question});stream=$false}|ConvertTo-Json -Depth 5 -Compress
+    $result=Invoke-RestMethod "$base/chat/completions" -Method Post -NoProxy -MaximumRedirection 0 -TimeoutSec 240 -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($body))
+    $answer=$result.choices[0].message.content
+    if ($answer -isnot [string] -or !$answer.Trim()) {throw 'No NeuralSplice response.'}
+    $script:answerEngine='NeuralSplice'
+    return $answer.Trim()
 }
 function Test-Registered {
     if (!(Get-Command Get-AppxPackage -ErrorAction SilentlyContinue)) { return $false }
@@ -459,17 +424,52 @@ function Show-Plan {
     }
     Write-Host 'Windows Phi Silica    Windows 11 24H2+ / Windows AI API / actual generation probe'
     Write-Host 'Phi-4 Mini           Optional Windows ML / DirectML, then CPU (3.44 GB download)'
-    Write-Host 'Phi-3 Mini           Windows ML / DirectML, CPU, then Ollama if required'
+    Write-Host 'Phi-3 Mini           Windows ML / DirectML or CPU'
     Write-Host 'Aion                 Microsoft preview first, then ONNX WebGPU if needed'
     Write-Host 'Phi-3 Windows ML downloads 2.14 GB of Microsoft weights. See https://huggingface.co/microsoft/Phi-3-mini-4k-instruct-onnx for terms.'
     Write-Host 'Media                Speech, image cutout, upscaling and masked erasing'
+}
+function Get-PhiHardware {
+    # No AppX, COM or provider activation on background runspaces.
+    $classes='Win32_ComputerSystem','Win32_VideoController'
+    if ($PSVersionTable.PSVersion.Major -ge 7) {
+        try {
+            $classes | ForEach-Object -ThrottleLimit 2 -Parallel {
+                $class=$_
+                try { $rows=@(Get-CimInstance -ClassName $class -OperationTimeoutSec 10 -ErrorAction Stop) }
+                catch { $rows=@() }
+                [pscustomobject]@{Class=$class;Rows=$rows}
+            }
+            return
+        } catch { Write-Verbose 'Using serial hardware checks.' }
+    }
+    foreach($class in $classes){
+        [pscustomobject]@{Class=$class;Rows=@(Get-CimInstance -ClassName $class -ErrorAction SilentlyContinue)}
+    }
+}
+function Invoke-PhiCheck {
+    # One read-only request. Never carry cached status into install, repair or verification.
+    $script:readSnapshot=@{}
+    try {
+        if ($IsWindows) {
+            foreach ($x in Get-PhiHardware) { $script:readSnapshot[$x.Class]=$x.Rows }
+            try { $script:readSnapshot.Packages=@(Get-AppxPackage -ErrorAction Stop) }
+            catch {Write-Warning $_.Exception.Message}
+        }
+        Show-Checks
+        Show-WindowsSettings -ReportOnly
+    } finally { $script:readSnapshot=$null }
+}
+function Get-PhiPackages {
+    if ($script:readSnapshot -and $script:readSnapshot.ContainsKey('Packages')) {return $script:readSnapshot.Packages}
+    Get-AppxPackage -ErrorAction Stop
 }
 function Show-Checks {
     if ($IsWindows) {
         $eps=Get-WinMLPackages;foreach($ep in 'NVIDIA.TRT-RTX','Intel.OpenVINO','ONNX.WebGPU'){Write-Host "$ep installed: $(if ($eps[$ep]){$eps[$ep]}else{'not detected'})"}
         $needs=@(Get-SetupNeeds)
         Write-Host ("Shared prerequisites missing: "+$(if ($needs.Count){$needs -join ', '}else{'none'}))
-        foreach ($name in 'PowerToys','AIDevGallery','FoundryLocal','Ollama','Copilot','FoundryJS') {
+        foreach ($name in 'PowerToys','AIDevGallery','FoundryLocal','Copilot','FoundryJS') {
             try { Write-Host "$name registered or available: $(Test-OptionalTool $name)" }
             catch {Write-Warning "$name detection: $($_.Exception.Message)"}
         }
@@ -482,26 +482,23 @@ function Show-Checks {
         Write-Host 'Windows build not available: this is not a Windows system.'
     }
     if ($IsWindows) {
-        Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue | Select-Object @{n='Installed RAM (GiB)';e={[Math]::Round($_.TotalPhysicalMemory/1GB,1)}} | Format-Table | Out-Host
+        @($script:readSnapshot.Win32_ComputerSystem) | Select-Object @{n='Installed RAM (GiB)';e={[Math]::Round($_.TotalPhysicalMemory/1GB,1)}} | Format-Table | Out-Host
         $accelerator=Get-PnpDevice -Class ComputeAccelerator -PresentOnly -ErrorAction SilentlyContinue
         Write-Host ('Compute accelerator entries: '+@($accelerator).Count+'. Detection is advisory.')
     }
     Show-Plan
     if (!$IsWindows) { return }
-    Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | Select-Object Name,DriverVersion | Format-Table -AutoSize | Out-Host
+    @($script:readSnapshot.Win32_VideoController) | Select-Object Name,DriverVersion | Format-Table -AutoSize | Out-Host
     foreach($pkg in 'Microsoft.WindowsAppRuntime*','Microsoft.Aion*','Microsoft.WindowsWorkload*','MicrosoftWindows.Client.AIX') {
-        Get-AppxPackage -Name $pkg -ErrorAction SilentlyContinue | Select-Object Name,Version,Status | Format-Table -AutoSize | Out-Host
+        Get-PhiPackages | Where-Object Name -like $pkg | Select-Object Name,Version,Status | Format-Table -AutoSize | Out-Host
     }
-    foreach ($toolName in 'winget.exe','pwsh.exe','dotnet.exe','ollama.exe','ffmpeg.exe') {
+    foreach ($toolName in 'winget.exe','pwsh.exe','dotnet.exe','ffmpeg.exe') {
         Write-Host "$toolName : $(if(Find-Executable @($toolName)){'available'}else{'not detected'})"
     }
     Write-Host ("Windows AI test bridge registered: " + (Test-Registered))
     $mini=Join-Path $cache 'phi3-winml'
     Write-Host "Phi-3 Windows ML client: $(Test-Path -LiteralPath "$mini/bin-1.2/PhiMini.exe")   /   Weights: $(Test-Path -LiteralPath "$mini/model/model.onnx.data")"
-    if (Test-Ollama) {
-        $names=(Invoke-RestMethod -MaximumRedirection 0 "$server/api/tags" -NoProxy -TimeoutSec 5).models.name
-        Write-Host "Phi-3 Mini in Ollama: $($model -in $names)"
-    }
+
 }
 function Start-ChannelHelper {
     Write-Host 'Recommendation: Stay on Stable when the current build has the API.' -ForegroundColor Cyan
@@ -549,7 +546,7 @@ function Start-AionText([string]$Text) {
         } catch { Write-Warning $_.Exception.Message }
     }
     $web=Join-Path $cache 'aion-webgpu'
-    $exe=Join-Path $web 'venv/Scripts/python.exe'
+    $exe=Join-Path $web 'venv314/Scripts/python.exe'
     if (!(Test-Path -LiteralPath $exe)) {
         throw 'Aion WebGPU is not installed. Select Aion in Setup first.'
     }
@@ -557,7 +554,7 @@ function Start-AionText([string]$Text) {
     $req=Join-Path $workspace 'question.txt'
     $result=Join-Path $workspace 'answer.json'
     Set-Content -LiteralPath $req $Text -Encoding utf8NoBOM
-    Invoke-LocalProcess $exe @('-I','-B','-X','utf8',"$workspace/tools/AionWebGpu.py","$web/model",$result,$req) -Timeout 240
+    Invoke-LocalProcess $exe @('-P','-s','-B','-X','utf8',"$workspace/tools/AionWebGpu.py","$web/model",$result,$req) -Timeout 240
     $reply=Get-Content -LiteralPath $result -Raw | ConvertFrom-Json
     if (!$reply.passed -or !$reply.answer) { throw 'Aion did not return an answer.' }
     $script:answerEngine='Aion / WebGPU'; Write-Host $script:answerEngine -ForegroundColor Green
@@ -960,7 +957,7 @@ $ErrorActionPreference='Stop'
 $cache=$env:PHI_SILICA_APP_CACHE
 . "$PSScriptRoot/tools/Install-Media.ps1"
 $models=Get-MediaRoot
-$exe=Join-Path $models 'env/Scripts/python.exe'
+$exe=Join-Path $models 'env314/Scripts/python.exe'
 if (!(Test-Path -LiteralPath $exe)) { throw 'Run Setup with media enabled first.' }
 function Select-LocalFile([string]$Path,[string]$Title) {
     if (!$Path) {
@@ -1006,7 +1003,7 @@ if ($Action -eq 'speech') {
     if (!$selection) { return }
     $params+=$selection
 }
-& $exe -I -B -X utf8 "$PSScriptRoot/tools/media/run.py" @params
+& $exe -P -s -B -X utf8 "$PSScriptRoot/tools/media/run.py" @params
 if ($LASTEXITCODE) { throw 'Local inference failed.' }
 Write-Host "Saved $dest" -ForegroundColor Green
 '@
@@ -1682,22 +1679,23 @@ if __name__ == "__main__":
     sys.exit(0 if result["passed"] else 1)
 '@
         'tools/aion-webgpu-requirements.txt' = @'
-numpy==2.2.6 --hash=sha256:e8213002e427c69c45a52bbd94163084025f533a55a59d6f9c5b820774ef3303
-onnxruntime-webgpu==1.27.0 --hash=sha256:c2de23fb6bb775f86d2eef57e3cac6f885d16289a84e6232d2e78803f84f38c5
+numpy==2.5.5 --hash=sha256:20145b11776d2f7570cd61351b156a51d3a341822282095baa819d87272bc710
+onnxruntime-webgpu==1.27.0 --hash=sha256:e60e9f37d419d5276268b01cb6dcf1cd7e8e31f2399258749fef996871e0972e
 flatbuffers==26.12.11 --hash=sha256:d66fbef33012bcb895eed8254f91ced8c3d5ef4ed6019ae3fe96195edd53e6b3
 packaging==26.4 --hash=sha256:81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2
 protobuf==7.37.1 --hash=sha256:95e9203bdda228df098d4edee78602d00d31939189cddebd488e2c3990834cc8
 '@
         'tools/aion-genai-requirements.txt' = @'
-onnxruntime-genai==0.14.1 --hash=sha256:79595bb8336c5b3bb7e753d4cd6c7f2682d74cb5d30975fb59cd448551d5a853
+onnxruntime-genai==0.14.1 --hash=sha256:d63c8cf7e5734dfe627c2c036c76a149509a95bfca799317fc501c84d2a8191c
 '@
         'tools/media-requirements.txt' = @'
+comtypes==1.5.1 --hash=sha256:364728c248bab2e5306739b008cebd203fc4d8293c5e3fc70d418e72a6c51be7
 windowsml[with-ort]==2.9.42a0 --hash=sha256:8b3b072ed81a9b0d5ba2e462dc8f8ed8dfb41b9a656c6fdcfc085b17218a44cf
-onnxruntime-windowsml==1.30.1.202610302006 --hash=sha256:92cccceb3de202691e5cd262e5bf9ae5ff3f64e7796114246152812d6cab0e6e
-numpy==2.4.6 --hash=sha256:1e254a00cdf42b1e4d5b3d68d33af63268d41340d8885df2ab6470f2e1500147
-pillow==13.0.0 --hash=sha256:d7710eb676e9bb68965cb045be0d333b4c0d7f9dfbaa7fbf121385b1588683d3
-onnx==1.23.2 --hash=sha256:a40265d62b7a614041593e11370d316880f9628eb5a0d49d9028c9c0e7f1cc08
-ml_dtypes==0.7.0 --hash=sha256:15fa56d3b2b31fce16c13935ff8693f95c42620fe0f81e93d1f2cdee19425540
+onnxruntime-windowsml==1.30.1.202610302006 --hash=sha256:a5777d63a36e2961438993c1928830dd9906d1f6d12e18e1ecd37a3a95a1e063
+numpy==2.5.5 --hash=sha256:20145b11776d2f7570cd61351b156a51d3a341822282095baa819d87272bc710
+pillow==13.0.0 --hash=sha256:f7cbb7a64e7ec664775195e4f81923bc8a93d9451b963f844e59118f63147a7a
+onnx==1.23.2 --hash=sha256:9b382ba898a7c142a0801d03cf04ecabced96c1543c7b643a86f0928143802de
+ml_dtypes==0.7.0 --hash=sha256:306a494aee4ec6e1fc88cd9d5ce8b84973edb0f05b884fcf3883cf3d79700ba5
 typing_extensions==4.16.0 --hash=sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8
 flatbuffers==26.12.11 --hash=sha256:d66fbef33012bcb895eed8254f91ced8c3d5ef4ed6019ae3fe96195edd53e6b3
 packaging==26.4 --hash=sha256:81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2
@@ -1833,31 +1831,37 @@ function Invoke-AionWebGpu {
     Show-Status 'FALLBACK' 'Trying Microsoft Aion ONNX with WebGPU.' Yellow
     $webRoot = Join-Path $cache 'aion-webgpu'
     $modelPath = Join-Path $webRoot 'model'
-    $venv = Join-Path $webRoot 'venv'
+    $venv = Join-Path $webRoot 'venv314'
     New-Item -ItemType Directory -Path $modelPath -Force | Out-Null
     $python = Join-Path $venv 'Scripts/python.exe'
+    $existingEnvironment=Test-Path -LiteralPath $venv
+    if ($existingEnvironment -and !(Test-Path -LiteralPath $python)) {throw 'Incomplete environment. Choose a clean environment directory.'}
     if (!(Test-Path -LiteralPath $python)) {
         $launcher = Get-Command py.exe -ErrorAction SilentlyContinue
         if ($launcher) {
-            & $launcher.Source -3.11 -c 'import sys' 2>$null
+            & $launcher.Source -3.14 -I -c 'import sys;sys.exit(sys.version_info[:3]!=(3,14,11) or sys.maxsize<=2**32 or not sys._is_gil_enabled())' 2>$null
             $available = $LASTEXITCODE -eq 0
         } else { $available = $false }
-        if (!$available) { Install-WingetPackage 'Python.Python.3.11' }
+        if (!$available) { Install-WingetPackage 'Python.Python.3.14' }
         $launcherPath = Find-Executable @('py.exe',"$env:LOCALAPPDATA/Programs/Python/Launcher/py.exe","$env:SystemRoot/py.exe")
-        if (!$launcherPath) { throw 'Python 3.11 launcher was not found.' }
-        Invoke-LocalProcess $launcherPath @('-3.11','-m','venv',$venv)
+        if (!$launcherPath) { throw 'Python 3.14 launcher was not found.' }
+        Invoke-LocalProcess $launcherPath @('-3.14','-m','venv',$venv)
     }
-    # pip 24.2+ uses the Windows certificate store by default on Python 3.11.
+    & $python -I -c 'import sys;sys.exit(sys.version_info[:3]!=(3,14,11) or sys.maxsize<=2**32 or not sys._is_gil_enabled())'
+    if ($LASTEXITCODE -ne 0) {throw 'Expected the CPython 3.14.11 x64 GIL environment.'}
+    # pip 24.2+ uses the Windows certificate store by default on Python 3.14.
     $trustArgs=@()
     $pipVersion=& $python -c 'from importlib.metadata import version; print(version("pip"))'
     if ($LASTEXITCODE -ne 0) {throw 'Unable to check pip in the WebGPU environment.'}
     if ([version]($pipVersion -replace '^(\d+\.\d+).*','$1') -lt [version]'24.2') {
         $trustArgs=@('--use-feature=truststore')
     }
-    $required = 'from importlib.metadata import version; assert version("numpy") == "2.2.6"; assert version("onnxruntime-webgpu") == "1.27.0"; assert version("onnxruntime-genai") == "0.14.1"'
+    $required = 'from importlib.metadata import version; assert version("numpy") == "2.5.5"; assert version("onnxruntime-webgpu") == "1.27.0"; assert version("onnxruntime-genai") == "0.14.1"'
     & $python -c $required 2>$null
     if ($LASTEXITCODE -ne 0) {
+        if ($existingEnvironment) {throw 'Existing WebGPU environment differs from the pinned requirements.'}
         Invoke-LocalProcess $python (@('-I','-m','pip','install')+$trustArgs+@('--only-binary=:all:','--disable-pip-version-check','--index-url','https://pypi.org/simple','--require-hashes','--requirement',"$PSScriptRoot/aion-webgpu-requirements.txt")) -Timeout 600
+        if ($existingEnvironment) {throw 'Existing WebGPU environment differs from the pinned requirements.'}
         Invoke-LocalProcess $python (@('-I','-m','pip','install')+$trustArgs+@('--only-binary=:all:','--disable-pip-version-check','--index-url','https://pypi.org/simple','--require-hashes','--no-deps','--requirement',"$PSScriptRoot/aion-genai-requirements.txt")) -Timeout 300
     }
     $catalog = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'Aion-WebGPU.json') -Raw | ConvertFrom-Json
@@ -1911,7 +1915,7 @@ function Find-MediaDecoder {
 
 function Install-Media {
     $folder = Get-MediaRoot
-    $venv = Join-Path $folder 'env'
+    $venv = Join-Path $folder 'env314'
     $exe = Join-Path $venv 'Scripts/python.exe'
     $catalog = Get-Content -Raw -LiteralPath "$PSScriptRoot/media/models.json" | ConvertFrom-Json
     $items = @($catalog | Where-Object {
@@ -1920,27 +1924,32 @@ function Install-Media {
         !(Test-Path -LiteralPath $dest) -or (Get-Item -LiteralPath $dest).Length -ne $_.size -or (Get-FileHash -LiteralPath $dest).Hash -ne $_.sha256
     })
     $required = [long](($items | Measure-Object size -Sum).Sum)
+    $existingEnvironment=Test-Path -LiteralPath $venv
+    if ($existingEnvironment -and !(Test-Path -LiteralPath $exe)) {throw 'Incomplete environment. Choose a clean environment directory.'}
     if (!(Test-Path -LiteralPath $exe)) { $required += 2GB }
     if ([IO.DriveInfo]::new([IO.Path]::GetPathRoot($folder)).AvailableFreeSpace -lt ($required + 512MB)) {
         throw 'Insufficient free space for the media environment and model cache.'
     }
     New-Item -ItemType Directory -Path "$folder/whisper-tiny" -Force | Out-Null
     if (!(Test-Path -LiteralPath $exe)) {
-        $python = Find-Executable @("$env:LOCALAPPDATA/Programs/Python/Python311/python.exe","$env:ProgramFiles/Python311/python.exe")
+        $python = Find-Executable @("$env:LOCALAPPDATA/Programs/Python/Python314/python.exe","$env:ProgramFiles/Python314/python.exe")
         if (!$python) {
             $launcher = Find-Executable @('py.exe',"$env:LOCALAPPDATA/Programs/Python/Launcher/py.exe","$env:SystemRoot/py.exe")
-            if ($launcher) { $python = & $launcher -3.11 -c 'import sys;print(sys.executable)' 2>$null }
+            if ($launcher) { $python = & $launcher -3.14 -c 'import sys;print(sys.executable)' 2>$null }
         }
         if (!$python) {
-            Install-WingetPackage 'Python.Python.3.11'
-            $python = Find-Executable @("$env:LOCALAPPDATA/Programs/Python/Python311/python.exe","$env:ProgramFiles/Python311/python.exe")
+            Install-WingetPackage 'Python.Python.3.14'
+            $python = Find-Executable @("$env:LOCALAPPDATA/Programs/Python/Python314/python.exe","$env:ProgramFiles/Python314/python.exe")
         }
-        if (!$python) { throw 'Python 3.11 x64 is unavailable.' }
+        if (!$python) { throw 'Python 3.14 x64 is unavailable.' }
         Invoke-LocalProcess $python @('-I','-m','venv',$venv)
     }
-    $check = 'import importlib.metadata as m,sys;sys.exit(any(m.version(k)!=v for k,v in [("windowsml","2.9.42a0"),("onnxruntime-windowsml","1.30.1.202610302006"),("numpy","2.4.6"),("pillow","13.0.0"),("onnx","1.23.2")]))'
+    & $exe -I -c 'import sys;sys.exit(sys.version_info[:3]!=(3,14,11) or sys.maxsize<=2**32 or not sys._is_gil_enabled())'
+    if ($LASTEXITCODE -ne 0) {throw 'Expected the CPython 3.14.11 x64 GIL environment.'}
+    $check = 'import importlib.metadata as m,sys;sys.exit(any(m.version(k)!=v for k,v in [("windowsml","2.9.42a0"),("onnxruntime-windowsml","1.30.1.202610302006"),("numpy","2.5.5"),("pillow","13.0.0"),("onnx","1.23.2")]))'
     & $exe -I -c $check 2>$null
     if ($LASTEXITCODE) {
+        if ($existingEnvironment) {throw 'Existing media environment differs from the pinned requirements.'}
         Invoke-LocalProcess $exe @('-I','-m','pip','install','--disable-pip-version-check','--only-binary=:all:','--index-url','https://pypi.org/simple','--require-hashes','--requirement',"$PSScriptRoot/media-requirements.txt") -Timeout 900
     }
     if (!(Find-MediaDecoder)) { Install-WingetPackage 'Gyan.FFmpeg.Shared' }
@@ -1957,7 +1966,7 @@ function Install-Media {
             [IO.File]::Move($part,$dest,$true)
         } finally { if (Test-Path -LiteralPath $part) { Remove-Item -LiteralPath $part } }
     }
-    Invoke-LocalProcess $exe @('-I','-B','-X','utf8',"$PSScriptRoot/media/run.py",$folder,'verify') -Timeout 480
+    Invoke-LocalProcess $exe @('-P','-s','-B','-X','utf8',"$PSScriptRoot/media/run.py",$folder,'verify') -Timeout 480
     return 'Whisper Tiny, U2NetP, SESR and LaMa verified. Choose Media from the menu.'
 }
 '@
@@ -2318,6 +2327,7 @@ function Install-StoreProduct([string]$Id,[string]$Name) {
     $allowed=Get-AIStoreApps
     $allowed['Microsoft.AIDevGallery']='9N9PN1MM3BD5'
     if (!$allowed.Contains($Name) -or $allowed[$Name] -cne $Id) { throw 'Unexpected Microsoft Store product.' }
+    if (Test-AIRegistration $Name) {return}
     $winget=Join-Path $env:LOCALAPPDATA 'Microsoft\WindowsApps\winget.exe'
     if (Test-Path -LiteralPath $winget) {
         $messages=& $winget install --id $Id --exact --source msstore --accept-source-agreements 2>&1
@@ -2424,7 +2434,7 @@ function Get-TextImagePrivacy {
 function Test-PrivacyGuard {
     try {
         $reasons=[Collections.Generic.List[string]]::new()
-        if ((Get-CimInstance Win32_ComputerSystem -ErrorAction Stop).PartOfDomain) { $reasons.Add('domain policy') }
+        if (($(if($script:readSnapshot.Win32_ComputerSystem){$script:readSnapshot.Win32_ComputerSystem}else{Get-CimInstance Win32_ComputerSystem -ErrorAction Stop})).PartOfDomain) { $reasons.Add('domain policy') }
         $ds=& "$env:SystemRoot\System32\dsregcmd.exe" /status
         if ($LASTEXITCODE -ne 0 -or !($ds -match '^\s*AzureAdJoined\s*:\s*NO\s*$') -or !($ds -match '^\s*DomainJoined\s*:\s*NO\s*$')) { $reasons.Add('join status') }
         if ($ds -match '^\s*(EnterpriseJoined|WorkplaceJoined)\s*:\s*YES\s*$|^\s*MdmUrl\s*:\s*\S+') { $reasons.Add('work account') }
@@ -2496,13 +2506,16 @@ function Get-AIInventory {
         $flags[$scope]=(Get-ItemProperty -LiteralPath $path -ErrorAction SilentlyContinue).SettingsPageVisibility
     }
     $status=[ordered]@{}
-    foreach ($name in 'WSAIFabricSvc','AppXSvc','ClipSVC','InstallService','BITS','DoSvc','wuauserv','CryptSvc') {
-        $entry=Get-Service -Name $name -ErrorAction SilentlyContinue
+    $names='WSAIFabricSvc','AppXSvc','ClipSVC','InstallService','BITS','DoSvc','wuauserv','CryptSvc'
+    $services=@{}
+    foreach ($svc in @(Get-Service -Name $names -ErrorAction SilentlyContinue)) {if ($svc) {$services[$svc.Name]=$svc}}
+    foreach ($name in $names) {
+        $entry=$services[$name]
         $status[$name]=if (!$entry){'Missing'}elseif($entry.StartType -eq 'Disabled'){'Disabled'}else{"$($entry.Status) / $($entry.StartType)"}
     }
     $apps=@()
     $appError=$null
-    try { $apps=@(Get-AppxPackage -ErrorAction Stop | Where-Object { $_.Name -match '^(MicrosoftWindows\.Client\.(CoreAI|AIX)|Microsoft\.Copilot$|Microsoft\.MicrosoftOfficeHub$|Microsoft\.AIFabric\.CBS|Microsoft\.WindowsWorkload|WindowsWorkload\.|Microsoft\.Aion|Microsoft\.WindowsAppRuntime\.|Microsoft\.DesktopAppInstaller)' }) }
+    try { $apps=@(Get-PhiPackages | Where-Object { $_.Name -match '^(MicrosoftWindows\.Client\.(CoreAI|AIX)|Microsoft\.Copilot$|Microsoft\.MicrosoftOfficeHub$|Microsoft\.AIFabric\.CBS|Microsoft\.WindowsWorkload|WindowsWorkload\.|Microsoft\.Aion|Microsoft\.WindowsAppRuntime\.|Microsoft\.DesktopAppInstaller)' }) }
     catch { $appError=$_.Exception.Message }
     $eol="HKLM:\$base\Appx\AppxAllUserStore\EndOfLife\$sid"
     $removed='No matching marker found'
@@ -2764,14 +2777,14 @@ function Get-ActivationEvidence($Checks) {
 function Get-AvailabilityRows($State) {
     foreach ($row in @(
         @('Phi Silica','Windows AI','Native Windows AI responded.'),
-        @('Phi-3 Mini','Windows ML / Ollama','Local generation succeeded.'),
+        @('Phi-3 Mini','Windows ML','Local generation succeeded.'),
         @('Phi-4 Mini','Windows ML','Local generation succeeded.'),
         @('Aion','Microsoft preview / WebGPU','Aion returned a test response.')
     )) {
         $name,$engine,$reason=$row
         $ready='NOT TESTED'
         if ($name -eq 'Phi-4 Mini' -and !($State.Keys -like 'Phi-4 Mini / *')) {continue}
-        $keys=if ($name -eq 'Phi-4 Mini') { @('Phi-4 Mini / Windows ML','Phi-4 Mini / WinML DirectML','Phi-4 Mini / WinML CPU') }elseif ($name -eq 'Aion') { @('Aion Preview','Aion WebGPU') }elseif ($name -eq 'Phi-3 Mini') { @('Windows ML','WinML DirectML','WinML CPU','Ollama') }else{ @($name) }
+        $keys=if ($name -eq 'Phi-4 Mini') { @('Phi-4 Mini / Windows ML','Phi-4 Mini / WinML DirectML','Phi-4 Mini / WinML CPU') }elseif ($name -eq 'Aion') { @('Aion Preview','Aion WebGPU') }elseif ($name -eq 'Phi-3 Mini') { @('Windows ML','WinML DirectML','WinML CPU' ) }else{ @($name) }
         $used=@($keys | Where-Object { $State.Contains($_) })
         $working=@($used | Where-Object { $State[$_] -eq 'Passed' })
         $failed=@($used | Where-Object { $State[$_] -like 'Failed*' })
@@ -2780,7 +2793,7 @@ function Get-AvailabilityRows($State) {
             $ready='YES'
             if ($name -ne 'Phi Silica') {
                 $engine=($working -replace '^Phi-4 Mini / ','') -join ' + '
-                if ($engine -eq 'Ollama' -or $engine -eq 'Aion WebGPU') { $engine+=' (fallback)' }
+                if ($engine -eq 'Aion WebGPU') { $engine+=' (fallback)' }
             }
             if ($name -eq 'Phi-4 Mini' -and $script:miniFourQuality) { $reason+=' Answer check: '+$script:miniFourQuality }
             if ($name -eq 'Phi-3 Mini' -and $script:phiQuality) { $reason+=' Answer check: '+$script:phiQuality }
@@ -2805,8 +2818,8 @@ function Show-Availability($State,[string]$Kind='SETUP') {
     if ($script:windowsAfter) {
         Write-Host "AI settings page: $($script:windowsAfter.SettingsVisible)   /   CoreAI: $($script:windowsAfter.Core)   /   Restart pending: $($script:windowsAfter.Restart)"
     }
-    foreach ($toolName in 'PowerToys','AIDevGallery','FoundryLocal','Ollama CLI','Copilot','FoundryJS') {
-        if ($State.Contains($toolName)) {Write-Host "$toolName installation: $($State[$toolName])"}
+    foreach ($toolName in 'PowerToys','AIDevGallery','FoundryLocal','Copilot','FoundryJS') {
+        if ($State.Contains($toolName)) {Write-Host "Optional helper / $toolName installation: $($State[$toolName])"}
     }
     if ($State.Contains('Media')) { Write-Host "Optional media: $($State['Media'])" }
     $ok=@(Get-AvailabilityRows $State | Where-Object Usable -eq 'YES').Count
@@ -2821,7 +2834,6 @@ function Show-Availability($State,[string]$Kind='SETUP') {
         if ($State[$key] -like 'Failed*') {
             $prefix = if ($key -like 'Phi-4 Mini / *') {'Phi-4 Mini / '} else {''}
             $recovered = ($key -eq ($prefix+'WinML DirectML') -and $State[($prefix+'WinML CPU')] -eq 'Passed') -or
-                ($key -in @('WinML DirectML','WinML CPU') -and $State['Ollama'] -eq 'Passed') -or
                 ($key -eq 'Aion Preview' -and $State['Aion WebGPU'] -eq 'Passed')
             if ($recovered) {Write-Warning "$key failed. An alternative backend answered."}
             !$recovered
@@ -2878,10 +2890,10 @@ function Test-LocalAI {
         Invoke-JobStep 'Aion WebGPU' {
             Assert-DirectGpu
             $web=Join-Path $cache 'aion-webgpu'
-            $python=Join-Path $web 'venv/Scripts/python.exe'
+            $python=Join-Path $web 'venv314/Scripts/python.exe'
             if (!(Test-Path -LiteralPath $python)) {throw 'WebGPU runner is missing. Choose Aion in setup.'}
             $reply=Join-Path $workspace ([guid]::NewGuid().ToString('N')+'.json')
-            Invoke-LocalProcess $python @('-I','-B','-X','utf8',"$workspace/tools/AionWebGpu.py","$web/model",$reply) -Timeout 240
+            Invoke-LocalProcess $python @('-P','-s','-B','-X','utf8',"$workspace/tools/AionWebGpu.py","$web/model",$reply) -Timeout 240
             $answer=Get-Content -Raw -LiteralPath $reply | ConvertFrom-Json
             if (!$answer.passed -or !$answer.answer) { throw "Aion WebGPU failed: $($answer.detail)" }
         }
@@ -2904,7 +2916,7 @@ function New-TextTestJob([string]$Engine,[string]$Question) {
             Windows { Use-Native 'generate' $Question }
             Phi3 { Start-PhiText $Question }
             Phi4 { Start-PhiText $Question -Phi4 }
-            Ollama { Invoke-Text $Question }
+            NeuralSplice { Invoke-NeuralSplice $Question }
             Aion { Start-AionText $Question }
             default { throw 'Select exactly one model.' }
         }
@@ -2913,10 +2925,10 @@ function New-TextTestJob([string]$Engine,[string]$Question) {
         [pscustomobject]@{Engine=$script:answerEngine;Text=$response}
     }.ToString()) | Out-Null
     $defs=@{}
-    foreach ($f in 'Assert-DirectGpu','Get-PhiGpuEvidence','Initialize-PhiAdapter','Use-Native','Test-Registered','Invoke-LocalProcess','Test-Ollama','Invoke-Text','Invoke-PhiWinML','Start-PhiText','Start-AionText') {
+    foreach ($f in 'Assert-DirectGpu','Get-PhiGpuEvidence','Initialize-PhiAdapter','Use-Native','Test-Registered','Invoke-LocalProcess','Invoke-NeuralSplice','Invoke-PhiWinML','Start-PhiText','Start-AionText') {
         $defs[$f]=(Get-Command $f -CommandType Function).Definition
     }
-    $settings=@{appName=$appName;server=$server;model=$model;cache=$cache;workspace=$workspace}
+    $settings=@{appName=$appName;cache=$cache;workspace=$workspace}
     [void]$shell.AddArgument($Engine).AddArgument($Question).AddArgument($settings).AddArgument($defs)
     try { [pscustomobject]@{Worker=$shell;Handle=$shell.BeginInvoke();Watch=[Diagnostics.Stopwatch]::StartNew()} }
     catch { $shell.Dispose();throw }
@@ -2980,7 +2992,7 @@ function New-TestWindow([string]$Selected) {
     $controls=@{}
     foreach ($key in 'Windows','Phi3','Phi4','Aion','Runtime','Question','Run','Answer','Clear','State') { $controls[$key]=$window.FindName($key) }
     $state=@{Engine=$null;Job=$null;Closing=$false}
-    $backends=@{Windows='Phi Silica   /   Windows AI API';Phi3="Phi-3 Mini   /   Windows ML first   /   Ollama fallback";Phi4='Phi-4 Mini   /   Windows ML DirectML or CPU';Aion='Aion   /   Microsoft preview first   /   WebGPU fallback'}
+    $backends=@{Windows='Phi Silica   /   Windows AI API';Phi3="Phi-3 Mini   /   Windows ML DirectML or CPU";Phi4='Phi-4 Mini   /   Windows ML DirectML or CPU';Aion='Aion   /   Microsoft preview first   /   WebGPU fallback'}
     $choose={
         param($Which)
         $state.Engine=$Which
@@ -2993,7 +3005,6 @@ function New-TestWindow([string]$Selected) {
         $controls.State.Text='Ready for a local test. No setup or downloads are started here.'
     }.GetNewClosure()
     foreach ($key in $backends.Keys) { $controls[$key].Add_Click({param($sender,$eventArgs) & $choose $sender.Name}.GetNewClosure()) }
-    if ($Selected -eq 'Ollama') { $Selected='Phi3' }
     & $choose $(if ($Selected -eq 'Auto'){'Windows'}else{$Selected})
     $timer=[Windows.Threading.DispatcherTimer]::new()
     $timer.Interval=[TimeSpan]::FromMilliseconds(180)
@@ -3116,13 +3127,13 @@ function Start-Setup {
             Invoke-JobStep 'Aion WebGPU' { Invoke-AionWebGpu }
         }
     }
-    foreach ($optional in 'PowerToys','AIDevGallery','FoundryLocal','Ollama','Copilot','FoundryJS') {
+    foreach ($optional in 'PowerToys','AIDevGallery','FoundryLocal','Copilot','FoundryJS') {
         if ($optional -notin $Models) {continue}
         if ($optional -in 'AIDevGallery','Copilot' -and (Get-AIInventory).Managed) {
             $summary[$optional]='Skipped: managed device. Ask your administrator.'
             continue
         }
-        $title=if ($optional -eq 'Ollama'){'Ollama CLI'}else{$optional}
+        $title=$optional
         Invoke-JobStep $title {Install-OptionalTool $optional}
     }
     if ('Media' -in $Models) {
@@ -3234,7 +3245,7 @@ function Start-Assistant {
             if ($script:storeDeclined.Count) { $script:exitCode=1; Write-Warning "Declined, not restored: $($script:storeDeclined -join ', ')." }
             return
         }
-        Check { Show-Checks; Show-WindowsSettings -ReportOnly; return }
+        Check { Invoke-PhiCheck; return }
         Settings { Show-WindowsSettings;return }
         Verify { Test-LocalAI;return }
         RestoreSnapshot { Restore-WindowsAIState;return }
@@ -3250,7 +3261,7 @@ function Start-Assistant {
         Prereqs {Initialize-SetupTools;return}
         Setup { Start-Setup }
         Full { $script:Models=@('PhiSilica','Phi3','Aion','Media');Start-Setup }
-        Open { if ($Backend -in 'Aion','Phi3','Phi4','Ollama') { Open-TestWindow } else { Open-Native } }
+        Open { if ($Backend -in 'Aion','Phi3','Phi4' ) { Open-TestWindow } else { Open-Native } }
         Text {
             if (!$Prompt) { throw 'A prompt is required.' }
             if ($Operation -eq 'structured' -and !$Schema) { throw 'JSON schema required.' }
@@ -3264,7 +3275,7 @@ function Start-Assistant {
             if ($Backend -eq 'Aion') { Start-AionText $Prompt;return }
             if ($Backend -eq 'Phi3') { $answer=Start-PhiText $Prompt; Write-Host $script:answerEngine -ForegroundColor Green; $answer; return }
             if ($Backend -eq 'Phi4') { $answer=Start-PhiText $Prompt -Phi4; Write-Host $script:answerEngine -ForegroundColor Green; $answer; return }
-            if ($Backend -eq 'Ollama') { Invoke-Text $Prompt;return }
+            if ($Backend -eq 'NeuralSplice') { Invoke-NeuralSplice $Prompt;return }
             if (Test-Registered) {
                 try { Use-Native 'generate' $Prompt;return } catch { Write-Warning $_.Exception.Message }
             }
@@ -3395,8 +3406,8 @@ function Get-SetupNeeds([string[]]$Selected=@()) {
     $dotnet=Find-Executable @("$env:ProgramFiles\dotnet\dotnet.exe",'dotnet.exe')
     if ($needsDotNet -and (!$dotnet -or !(@(& $dotnet --list-sdks) -match '^10\.'))) {'Microsoft.DotNet.SDK.10'}
     $py=Find-Executable @('py.exe',"$env:LOCALAPPDATA/Programs/Python/Launcher/py.exe","$env:SystemRoot/py.exe")
-    if ($py) { & $py -3.11 -c 'import venv,ssl' 2>$null }
-    if ($needsPython -and (!$py -or $LASTEXITCODE -ne 0)) {'Python.Python.3.11'}
+    if ($needsPython -and $py) { & $py -3.14 -I -c 'import venv,ssl,sys;sys.exit(sys.version_info[:3]!=(3,14,11) or sys.maxsize<=2**32 or not sys._is_gil_enabled())' 2>$null }
+    if ($needsPython -and (!$py -or $LASTEXITCODE -ne 0)) {'Python.Python.3.14'}
     $frameworks=@(Get-AppxPackage -PackageTypeFilter Framework -ErrorAction Stop | Where-Object { $_.Architecture -eq 'X64' -and $_.Status -eq 'Ok' })
     $required=@(
         @('Microsoft.VCLibs.140.00.UWPDesktop','14.0.33728.0','Microsoft.VCLibs.Desktop.14'),
@@ -3457,13 +3468,9 @@ function Test-OptionalTool([string]$Name) {
         AIDevGallery {return [bool](Get-AppxPackage -Name Microsoft.AIDevGallery -ErrorAction Stop | Where-Object { $_.PackageFamilyName -eq 'Microsoft.AIDevGallery_8wekyb3d8bbwe' -and $_.Status -eq 'Ok' })}
         FoundryJS {return (Test-FoundryProject)}
         FoundryLocal {
-            $exe=Find-Executable @('foundry.exe',"$env:LOCALAPPDATA\Microsoft\WindowsApps\foundry.exe")
-            if (!$exe) {return $false}
-            $out=& $exe --version 2>$null
-            return ($LASTEXITCODE -eq 0 -and [string]$out -match '\d+\.\d+')
-        }
-        Ollama {
-            $exe=Find-Ollama
+            # A package or Python SDK is not proof of a functioning CLI.
+            $exe=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Microsoft/WindowsApps/foundry.exe'
+            if (!(Test-Path -LiteralPath $exe -PathType Leaf)) {return $false}
             if (!$exe) {return $false}
             $out=& $exe --version 2>$null
             return ($LASTEXITCODE -eq 0 -and [string]$out -match '\d+\.\d+')
@@ -3477,7 +3484,6 @@ function Install-OptionalTool([string]$Name) {
         PowerToys {Install-WingetPackage 'Microsoft.PowerToys'}
         FoundryJS {Install-FoundryProject}
         FoundryLocal {Install-WingetPackage 'Microsoft.FoundryLocal'}
-        Ollama {Install-WingetPackage 'Ollama.Ollama'}
         Copilot {Install-StoreProduct -Id (Get-AIStoreApps)['Microsoft.Copilot'] -Name 'Microsoft.Copilot'}
         AIDevGallery {Install-StoreProduct -Id '9N9PN1MM3BD5' -Name 'Microsoft.AIDevGallery'}
         default {throw 'Unknown optional tool.'}
@@ -3485,20 +3491,20 @@ function Install-OptionalTool([string]$Name) {
     if (!(Test-OptionalTool $Name)) {throw "$Name registration not confirmed. Check the installer or sign in again."}
 }
 function Select-SetupItems {
-    $names=@('PhiSilica','Phi3','Aion','Phi4','PowerToys','AIDevGallery','FoundryLocal','Ollama','Media','Copilot','FoundryJS')
+    $names=@('PhiSilica','Phi3','Aion','Phi4','PowerToys','AIDevGallery','FoundryLocal','Media','Copilot','FoundryJS')
     Write-Host 'Select any combination by number. Only your selection will be set up.' -ForegroundColor Cyan
     Write-Host '  [x] 1 Phi Silica (Windows)   [x] 2 Phi-3 Mini    [x] 3 Aion'
     Write-Host '  [ ] 4 Phi-4 Mini (3.44 GB)  [ ] 5 PowerToys     [ ] 6 AI Dev Gallery'
-    Write-Host '  [ ] 7 Foundry Local CLI     [ ] 8 Ollama        [ ] 9 Media'
-    Write-Host '  [ ] 10 Microsoft Copilot    [ ] 11 Foundry JS SDK + OpenAI client (local project)'
-    Write-Host 'PowerToys: Advanced Paste can use Windows AI, Foundry Local or Ollama.'
+    Write-Host '  [ ] 7 Foundry Local CLI     [ ] 8 Media'
+    Write-Host '  [ ] 9 Microsoft Copilot     [ ] 10 Foundry JS SDK + OpenAI client (local project)'
+    Write-Host 'PowerToys: Advanced Paste can use Windows AI or Foundry Local.'
     Write-Host 'Gallery: choose a compatible model inside a sample. No account or Visual Studio required to run the app.'
     Write-Host 'Provider apps are optional. Models for those providers are managed separately.'
     do {
         $typed=(Read-Host 'Enter = 1,2,3   /   e.g. 2,4,5,6   /   B = back').Trim()
         if ($typed -eq 'b') {return}
         if (!$typed) {$typed='1,2,3'}
-    } until ($typed -match '^(1[01]|[1-9])(\s*,\s*(1[01]|[1-9]))*$')
+    } until ($typed -match '^(10|[1-9])(\s*,\s*(10|[1-9]))*$')
     $typed.Split(',')|ForEach-Object { $names[[int]$_-1] }|Select-Object -Unique
 }
 

@@ -1,0 +1,12 @@
+{
+  "appId": "phi",
+  "appVersion": "1.2.16",
+  "appSourceDigest": "01d1acb686c780d9d58b68200a9e630d8e1404346acb84b1b1ccd15f3dc59b32",
+  "profileDigest": "a5f23f3d1ceeed7bd9da9d601779398bd980d7591e333bc222ffff1102280f5f",
+  "payloadManifestDigest": "0df76576ae07e47186321d4e615812c078be8dda2a72db2804a2e99f5a8d8a60",
+  "setupVersion": "v2",
+  "setupDigest": "ae4ee28c659efdd6b86be05d7963a298085c35e5c28c849826bf063a462ddeeb",
+  "releaseDigest": "20f0a15ff538a1cf357650c1f1ef338d671fe5a5f34de6fb9a9b8a8bc17f5398",
+  "repository": "oktay-du/SharedSetup",
+  "baselineDigest": "7348fcf01893af241d04941292a8dc5683bffe776ba819c151f21f0a962a28d1"
+}

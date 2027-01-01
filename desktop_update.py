@@ -15,7 +15,7 @@ from pathlib import Path
 from ui_language import t
 
 APP = "phi"
-VERSION = "1.2.12"
+VERSION = "1.2.16"
 REPO = "oktay-du/phi-silica-rtx-app"
 PUBLIC = "24785cf1999429ad0eb1652ea6dc7cefc79fea10c56c430d22995357121260c5"
 TRAILER = 256
@@ -84,7 +84,8 @@ def latest():
     assets = [
         a
         for a in release["assets"]
-        if (a["name"] == filename or re.fullmatch(legacy, a["name"])) and a["state"] == "uploaded"
+        if (a["name"] == filename or re.fullmatch(legacy, a["name"]))
+        and a["state"] == "uploaded"
     ]
     if len(assets) != 1:
         return dict(

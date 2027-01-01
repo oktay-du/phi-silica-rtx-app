@@ -48,6 +48,7 @@ sys.path.insert(0, str(ROOT))
 
 def collect():
     import re
+
     from agent import build
 
     source = (ROOT / "Start.ps1").read_text(encoding="utf-8-sig").split("\n)", 1)[0]
